@@ -64,7 +64,7 @@ struct UpdatePanel: View {
                     .font(.system(size: 13)).foregroundStyle(ReviewPalette.done)
             case .available:
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("点“立即更新”后，应用会取下 GitHub 上的新代码，跑完全部测试再编译（约几分钟，可以照常使用）；测试不通过就停下，当前版本不动。装之前先备份学习库，旧版本留作回退。完成后 KongReview 自动重新打开。")
+                    Text("点“立即更新”后，应用优先下载并校验官方预编译版，必要时改用本机测试和编译。安装前备份学习库并保留旧版本，完成后 KongReview 自动重新打开。")
                         .font(.system(size: 12.5)).foregroundStyle(ReviewPalette.ink)
                         .fixedSize(horizontal: false, vertical: true)
                     if !updater.notes.isEmpty {

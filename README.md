@@ -97,8 +97,8 @@
 
 ## 安装与更新
 
-- **第一次安装**：双击仓库根目录的 `安装KongReview.command`。它把源码放到 `~/Developer/KongReview`，跑完测试后编译、备份学习库并安装。只需要 Apple 命令行工具（`xcode-select --install`）。
-- **以后更新**：应用里菜单“KongReview → 检查更新…”，点“立即更新”。应用取 GitHub 上 main 分支的最新代码，在本机测试、编译、签名后换上新版。细节见 [docs/RELEASING.md](docs/RELEASING.md)。
+- **第一次安装**：双击仓库根目录的 `安装KongReview.command`。它把源码放到 `~/Developer/KongReview`，在 Apple 芯片 Mac 上优先使用官方预编译版，备份学习库后安装。
+- **以后更新**：应用里菜单“KongReview → 检查更新…”，点“立即更新”。应用从 GitHub 获取新版并优先下载已验证的安装包。安装包不可用时改用本机测试和编译。细节见 [docs/RELEASING.md](docs/RELEASING.md)。
 - **安装包**：`./Tools/build-dmg.sh` 生成 DMG，用于拷到别的 Mac。本机签名，没有公证；第一次打开若提示“无法验证开发者”，在访达中右键点 KongReview →“打开”。
 
 ## 开发
