@@ -10,4 +10,12 @@ jobs:
       TZ: Asia/Shanghai
     steps:
       - uses: actions/checkout@v4
-      - run: Tools/build-app.sh --test
+      - name: Compile application and tests
+        run: xcrun swift build --build-tests
+      - name: Run check-in and makeup tests
+        run: xcrun swift test --skip-build --filter 'V522CheckinTests|V635MakeupTests'
+      - name: Run core tests
+        working-directory: Packages/KongReviewCore
+        run: xcrun swift test
+      - name: Run all application tests
+        run: xcrun swift test --skip-build
