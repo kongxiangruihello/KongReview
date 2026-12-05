@@ -56,6 +56,7 @@ actor FullSimilaritySession {
         try Task.checkCancellation()
         guard leftIndex < ids.count else { return .init(completed: ids.count, total: ids.count, compared: compared, groups: [], finished: true) }
         let id = ids[leftIndex]
+        let deck = self.deck
         if !leftLoaded {
             let card = try db.writer.read { connection in try Card.fetchOne(connection, key: id) }
             left = card.flatMap { $0.deletedAt == nil && (deck == nil || $0.deck == deck) ? CardSimilarity.candidate($0, includeLongText: true) : nil }
@@ -66,7 +67,7 @@ actor FullSimilaritySession {
             leftIndex += 1; rightID = 0; leftLoaded = false
             return .init(completed: leftIndex, total: ids.count, compared: compared, groups: [], finished: leftIndex == ids.count)
         }
-        let cursor = rightID, maximum = ids.last ?? 0, deck = self.deck
+        let cursor = rightID, maximum = ids.last ?? 0
         let cards = try db.writer.read { connection in
             try Card.fetchAll(connection, sql: "SELECT * FROM card WHERE deletedAt IS NULL AND id>? AND id<=?" + (deck == nil ? "" : " AND deck=?") + " ORDER BY id LIMIT 32", arguments: StatementArguments([cursor, maximum] as [any DatabaseValueConvertible] + (deck.map { [$0] } ?? [])))
         }

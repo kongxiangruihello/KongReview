@@ -47,11 +47,13 @@ extension LibraryStore {
         dailyCheckRevision += 1
     }
 
-    /// 5.2.2：重算打卡天数；今天的打卡状态变了就通知提醒模块
+    /// 重算打卡。今天的打卡状态或补签提醒内容变化时，重排提醒。
     func refreshCheckin() {
-        let before = checkin.todayChecked
+        let before = checkin
         checkin = (try? db.checkinSummary()) ?? .empty
-        if checkin.todayChecked != before { onCheckinChanged?() }
+        if checkin.todayChecked != before.todayChecked || checkin.makeupStreak != before.makeupStreak {
+            onCheckinChanged?()
+        }
     }
 
     /// 6.0.3：今日检查即今日试卷
@@ -110,7 +112,7 @@ extension LibraryStore {
 
     /// 补签某一天；不成时返回原因
     @discardableResult
-    func makeUpCheckin(day: String, score: SelfScore, note: String) -> String? {
+    func makeUpCheckin(day: String, score: SelfScore?, note: String) -> String? {
         guard !fullBackupBusy else { return "正在处理完整备份，请稍后再试。" }
         do {
             try db.makeUpCheckin(day: day, score: score, note: note)
