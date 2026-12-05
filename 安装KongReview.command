@@ -1,6 +1,6 @@
 #!/bin/bash
 # 双击运行：第一次安装“点一下就更新”的 KongReview，或应用打不开时重装。
-# 把源码放到 ~/Developer/KongReview（已有就换成 GitHub 上 main 分支的最新代码），跑完全部测试后编译，
+# 把源码放到 ~/Developer/KongReview（已有就换成 GitHub 上 main 分支的最新代码），优先下载官方预编译版，必要时才测试和编译，
 # 备份学习库，再装到“应用程序”并打开。平时更新不用它：在应用里点菜单“KongReview → 检查更新…”。
 # 输出同时写进 ~/Developer/KongReview/build/build.log。
 src="$HOME/Developer/KongReview"
@@ -34,7 +34,7 @@ else
 fi
 git log --oneline -1
 
-echo "→ 第 2 步：测试、编译、备份学习库并安装（约几分钟）"
+echo "→ 第 2 步：获取新版、备份学习库并安装（需要时在本机编译）"
 if bash Tools/build-app.sh --test --install; then
   echo; echo "完成。KongReview 已安装并打开；以后在应用里点“检查更新…”即可更新。"
   finish 0

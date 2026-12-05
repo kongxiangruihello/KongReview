@@ -1,0 +1,89 @@
+name: Publish KongReview
+
+on:
+  push:
+    branches: [main]
+    paths: [project.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kongreview-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read version
+        id: version
+        run: |
+          version="$(sed -nE 's/^[[:space:]]*MARKETING_VERSION: "([0-9]+\.[0-9]+\.[0-9]+)"[[:space:]]*$/\1/p' project.yml)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Test, build and sign on macOS
+        run: bash Tools/build-app.sh --test --from-source
+
+      - name: Package and verify
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          bash Tools/prebuilt.sh pack "$VERSION" build/prebuilt
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          bash Tools/prebuilt.sh check "$VERSION" build/prebuilt "$stage"
+          awk '{$2 = sprintf("%064d", 0); print}' build/prebuilt/KongReview-macOS-arm64.sha256 \
+            > "$stage/KongReview-macOS-arm64.sha256"
+          cp build/prebuilt/KongReview-macOS-arm64.zip "$stage/"
+          if bash Tools/prebuilt.sh check "$VERSION" "$stage" "$stage"; then
+            echo "An invalid checksum manifest was accepted." >&2
+            exit 1
+          fi
+
+      - name: Publish tested application
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists. Leaving it intact."
+          else
+            awk -v heading="## $VERSION " '
+              index($0, heading) == 1 { printing = 1 }
+              /^## / && printing && index($0, heading) != 1 { exit }
+              printing { print }
+            ' README.md > build/release-notes.md
+            test -s build/release-notes.md
+            gh release create "v$VERSION" build/prebuilt/KongReview-macOS-arm64.{zip,sha256} \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "KongReview $VERSION" --notes-file build/release-notes.md
+          fi
+
+      - name: Verify the public fast update
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          curl -q --fail --silent --show-error --location --max-time 8 --retry 5 --retry-all-errors --retry-delay 2 \
+            --output /dev/null "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/KongReview-macOS-arm64.sha256"
+          bash Tools/build-app.sh --test > "$RUNNER_TEMP/kongreview-fast-update.log" 2>&1 || {
+            cat "$RUNNER_TEMP/kongreview-fast-update.log"
+            exit 1
+          }
+          cat "$RUNNER_TEMP/kongreview-fast-update.log"
+          grep -F '已验证官方预编译版' "$RUNNER_TEMP/kongreview-fast-update.log"
+          ! grep -F '== tests ==' "$RUNNER_TEMP/kongreview-fast-update.log"
+          codesign --verify --deep --strict build/KongReview.app
