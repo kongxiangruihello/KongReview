@@ -74,6 +74,10 @@ final class V635MakeupTests: XCTestCase {
         XCTAssertEqual(s.makeupStreak[key(-1)], 1)
     }
 
+    func testMakeupDateLabelShowsFullDateAndWeekday() {
+        XCTAssertEqual(MakeupCard.dateLabel(key(0)), "2026年11月18日（星期三）")
+    }
+
     /// 连续天数的算法与 5.2.2 一致：休息日没打跳过
     func testCurrentStreakSkipsRestDays() {
         let checked: Set<String> = [key(0), key(-1), key(-3)]
