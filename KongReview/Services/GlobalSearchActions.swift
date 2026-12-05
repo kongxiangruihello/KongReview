@@ -39,17 +39,19 @@ extension AppDatabase {
 extension LibraryStore {
     /// 避免命令菜单在其他面板打开时覆盖未保存的编辑内容。
     var canShowGlobalSearch: Bool {
-        !showsResourceAudit && learningMaterialExport == nil && learningExplorer == nil && editorDraft == nil && cardEditor == nil && editingSource == nil && addArticleDraft == nil
-            && articleSourceDraft == nil && batchPrompt == nil && exportRequest == nil && mergeRequest == nil
-            && pendingImport == nil && cardImport == nil && duplicateReview == nil && duplicateCardReview == nil
-            && deckOptionsEditor == nil && dailyLimitsEditor == nil && templateEditor == nil && apkgExport == nil && clozeDraft == nil
-            && tagEditor == nil && !showTagManager && bibliographyRequest == nil && newNotebookRequest == nil
-            && pageRange == nil && citationCheck == nil && editionImport == nil && chapterProgressRequest == nil
-            && backupList == nil && !showsDraftRecovery && pendingDraftRecovery == nil
-            && !fullBackupBusy && fullBackupRestore == nil && cardSyncOffer == nil
-            && study.cardTagEdit == nil && notebookState.picker == nil && shareImageHighlight == nil
-            && savingSearchName == nil
-            && sourcePendingDeletion == nil && articlePendingDeletion == nil && notebookPendingDeletion == nil
+        guard !showsResourceAudit, learningMaterialExport == nil, learningExplorer == nil,
+              editorDraft == nil, cardEditor == nil, editingSource == nil, addArticleDraft == nil,
+              articleSourceDraft == nil, batchPrompt == nil, exportRequest == nil, mergeRequest == nil else { return false }
+        guard pendingImport == nil, cardImport == nil, duplicateReview == nil, duplicateCardReview == nil,
+              deckOptionsEditor == nil, dailyLimitsEditor == nil, templateEditor == nil,
+              apkgExport == nil, clozeDraft == nil else { return false }
+        guard tagEditor == nil, !showTagManager, bibliographyRequest == nil, newNotebookRequest == nil,
+              pageRange == nil, citationCheck == nil, editionImport == nil, chapterProgressRequest == nil else { return false }
+        guard backupList == nil, !showsDraftRecovery, pendingDraftRecovery == nil,
+              !fullBackupBusy, fullBackupRestore == nil, cardSyncOffer == nil,
+              study.cardTagEdit == nil, notebookState.picker == nil, shareImageHighlight == nil,
+              savingSearchName == nil else { return false }
+        return sourcePendingDeletion == nil && articlePendingDeletion == nil && notebookPendingDeletion == nil
             && sourcesPendingDeletion.isEmpty && !confirmingEmptyTrash && infoMessage == nil && errorMessage == nil
     }
 
