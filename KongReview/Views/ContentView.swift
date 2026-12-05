@@ -336,16 +336,7 @@ struct SidebarView: View {
                 .contextMenu { Button("新写札记…") { store.composeIdeaNote() } }
                 // 6.4.0：问题簿、专题笔记本已并入札记，侧栏不再单列
             } header: {
-                HStack {
-                    Text("题库")
-                    Spacer()
-                    Menu { AddEverythingMenu() } label: { Image(systemName: "plus") }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .handCursor()
-                        .help("新建摘录、添加网页、记忆卡、札记、出处，或导入")
-                }
+                Text("题库")
             }
 
             Section(isExpanded: store.sidebarGroupBinding("other")) {
