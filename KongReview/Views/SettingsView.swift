@@ -630,7 +630,7 @@ private struct UpdateSettings: View {
                 }
             }
             Section("更新方式") {
-                Text("仿 KongSeek：不用等发布安装包。点“立即更新”，应用在源码文件夹里取 GitHub 上 main 分支的最新代码，先跑全部测试，再编译、签名；测试或编译不通过就停下，当前版本不动。装之前先备份学习库，换下来的旧版本放在“应用备份”里，可以回退。完成后自动重新打开。")
+                Text("点“立即更新”，应用优先下载并校验官方预编译版，必要时改用本机测试和编译。安装前备份学习库，旧版本可用于回退。完成后自动重新打开。")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Toggle("自动检查（启动后与每 6 小时一次；有更新只在首页提示）", isOn: $autoCheck)

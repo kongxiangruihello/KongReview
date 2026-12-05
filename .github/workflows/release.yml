@@ -3,7 +3,7 @@ name: Publish KongReview
 on:
   push:
     branches: [main]
-    paths: [project.yml]
+    paths: [project.yml, .github/workflows/release.yml]
   workflow_dispatch:
 
 permissions:
@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: kongreview-release
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   publish:
