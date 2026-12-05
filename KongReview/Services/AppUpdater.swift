@@ -40,8 +40,8 @@ final class AppUpdater {
         var title: String {
             switch self {
             case .fetch: "从 GitHub 获取新代码"
-            case .test: "编译并运行全部测试"
-            case .compile: "编译新版本"
+            case .test: "下载预编译版或运行测试"
+            case .compile: "准备新版本"
             case .verify: "校验新版本"
             case .backup: "备份学习库"
             case .install: "安装并重新打开"
@@ -294,7 +294,7 @@ final class AppUpdater {
                     report(.fetch, 0.05, "正在把源码文件夹换成 GitHub 上的最新代码…")
                     try Self.bringSourceUpToDate(root)
                 }
-                report(.test, buildStart, "正在编译测试（约几分钟）…")
+                report(.test, buildStart, fromLocalSource ? "正在准备本机测试…" : "正在查找已通过测试的预编译版…")
                 let lastCompile = UserDefaults.standard.double(forKey: Self.lastCompileSecondsKey)
                 let tracker = BuildTracker(BuildLogProgress(expectedTests: expected > 0 ? expected : 790,
                                                             expectedCompileSeconds: lastCompile > 0 ? lastCompile : Self.defaultCompileSeconds,
@@ -306,8 +306,13 @@ final class AppUpdater {
                 timer.schedule(deadline: .now() + 1, repeating: 1)
                 timer.setEventHandler { tracker.update { $0.tick() } }
                 timer.resume()
-                let result = Self.run("/bin/bash", ["Tools/build-app.sh", "--test"], root.path, timeout: 3600) { line in
-                    tracker.update { $0.consume(line) }
+                let buildArguments = ["Tools/build-app.sh", "--test"] + (fromLocalSource ? ["--from-source"] : [])
+                let result = Self.run("/bin/bash", buildArguments, root.path, timeout: 3600) { line in
+                    if line == "== prebuilt ==" {
+                        report(.test, buildStart + 0.04, "正在下载并校验预编译版…")
+                    } else {
+                        tracker.update { $0.consume(line) }
+                    }
                 }
                 timer.cancel()
                 let build = tracker.snapshot
