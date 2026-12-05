@@ -222,9 +222,20 @@ struct LearningExplorerView: View {
             let parts = ["原文", plain(h.text), "译文", plain(h.translation ?? ""), "按语", plain(h.note ?? ""),
                          h.location ?? "", h.tags.joined(separator: " "), source?.title ?? "", source?.author ?? ""]
             return parts.joined(separator: "\n")
-        case .card(let c): return ["牌组："+c.deck,"正面",plain(c.front),"背面",plain(c.back)] .joined(separator: "\n") + "\n" + (c.fields + (c.sections ?? []).map { $0.name+"\n"+$0.text }).map(plain).joined(separator: "\n") + "\n" + c.tags.joined(separator: " ")
-        case .article(let a): return [a.title,a.author ?? "",a.siteName ?? "",a.url,a.excerpt ?? "",a.contentText.isEmpty ? plain(a.contentHTML) : a.contentText].joined(separator: "\n")
-        case .source(let s): return [s.title,s.author,s.publisher ?? "",s.edition ?? "",s.year ?? "",s.container ?? "",s.classicTitle ?? "",s.isbn ?? "",s.url ?? ""].joined(separator: "\n")
+        case .card(let c):
+            let heading = ["牌组：\(c.deck)", "正面", plain(c.front), "背面", plain(c.back)].joined(separator: "\n")
+            let sections = (c.sections ?? []).map { "\($0.name)\n\($0.text)" }
+            let fields = (c.fields + sections).map(plain).joined(separator: "\n")
+            let tags = c.tags.joined(separator: " ")
+            return [heading, fields, tags].joined(separator: "\n")
+        case .article(let a):
+            let content = a.contentText.isEmpty ? plain(a.contentHTML) : a.contentText
+            let parts: [String] = [a.title, a.author ?? "", a.siteName ?? "", a.url, a.excerpt ?? "", content]
+            return parts.joined(separator: "\n")
+        case .source(let s):
+            let parts: [String] = [s.title, s.author, s.publisher ?? "", s.edition ?? "", s.year ?? "",
+                                   s.container ?? "", s.classicTitle ?? "", s.isbn ?? "", s.url ?? ""]
+            return parts.joined(separator: "\n")
         }
     }
 }
