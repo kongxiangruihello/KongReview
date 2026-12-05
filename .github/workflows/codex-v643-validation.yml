@@ -1,0 +1,11 @@
+name: KongReview 6.4.3 validation
+on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: Tools/build-app.sh --test

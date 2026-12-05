@@ -110,7 +110,7 @@ extension LibraryStore {
 
     /// 补签某一天；不成时返回原因
     @discardableResult
-    func makeUpCheckin(day: String, score: SelfScore, note: String) -> String? {
+    func makeUpCheckin(day: String, score: SelfScore?, note: String) -> String? {
         guard !fullBackupBusy else { return "正在处理完整备份，请稍后再试。" }
         do {
             try db.makeUpCheckin(day: day, score: score, note: note)

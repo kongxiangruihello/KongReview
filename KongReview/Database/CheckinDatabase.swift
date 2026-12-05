@@ -10,7 +10,7 @@ import KongReviewCore
 // 天数：连续（从今天、今天未打卡则从昨天往前数；休息日不打卡不断，打了照样算）、最长连续、累计、本月、本年。
 // 连续中断后不显示“0 天”，改显示本月打卡几天；首页可记一句中断原因（出差、生病、课多、其他），只记录不评判。
 // 休息日：每周至多 1 天（默认不设）。每次改动按“自哪天起生效”记下，改设置不改写过去的连续天数。
-// 补签：每月 2 次，只能补最近 3 天内、当天确有检查记录但忘了写日评的日子；补写的日评标为“补记”。
+// 补签：每月 2 次，可补过去 7 天内开始使用日课后漏签的非休息日，自评可选。
 // 旧记录：升级时把 5.2.2 之前有回顾或记忆卡记录的日子记为“旧记录”打卡（无自评），连续天数不因升级归零。
 // 依据：Silverman 与 Barasch（2023）发现，显示断掉的连续会让人更可能放弃；可以“修复”或归因于外部时，这种影响减弱。
 
@@ -67,9 +67,10 @@ struct CheckinSummary: Equatable, Sendable {
     var year = 0
     /// 连续中断时，断在哪一天（最后一次打卡之后第一个既没打卡、也不是休息日的日子）；近 7 天内且还没记原因才给
     var brokenOn: String?
-    /// 可以补签的日子（新的在前）与本月还剩几次
-    var makeupDays: [String] = []
+    /// 仍在补签期限内的漏签日（新的在前），次数用完时也显示这些日期。
+    var missedDays: [String] = []
     var makeupLeft = 0
+    var makeupDays: [String] { makeupLeft > 0 ? missedDays : [] }
     /// 6.3.5：补签这一天后，连续打卡会是几天（按可以补签的日子各算一次）
     var makeupStreak: [String: Int] = [:]
     var restWeekday: Int?
@@ -86,7 +87,7 @@ struct CheckinMakeupError: LocalizedError {
 extension AppDatabase {
     static let restDaysKey = "checkin.restDays"
     static let makeupPerMonth = 2
-    static let makeupWindowDays = 3
+    static let makeupWindowDays = 7
 
     // MARK: 迁移
 
@@ -123,7 +124,14 @@ extension AppDatabase {
     // MARK: 休息日
 
     func restDayChanges() throws -> [RestDayChange] {
-        try progressValue([RestDayChange].self, key: Self.restDaysKey) ?? []
+        try writer.read { try Self.restDayChanges($0) }
+    }
+
+    private static func restDayChanges(_ db: Database) throws -> [RestDayChange] {
+        guard let data = try Data.fetchOne(db, sql: "SELECT payload FROM app_progress WHERE key = ?", arguments: [restDaysKey]) else {
+            return []
+        }
+        return try JSONDecoder().decode([RestDayChange].self, from: data)
     }
 
     /// 自今天起把休息日设为每周的 weekday（nil 为不设）；同一天改多次只留最后一次
@@ -143,9 +151,9 @@ extension AppDatabase {
     // MARK: 汇总
 
     func checkinSummary(now: Date = Date()) throws -> CheckinSummary {
-        let changes = try restDayChanges()
-        return try writer.read { db in
+        try writer.read { db in
             guard try db.tableExists("daily_checkin") else { return .empty }
+            let changes = try Self.restDayChanges(db)
             var s = CheckinSummary()
             s.today = Self.revisitDay(now)
             s.restWeekday = changes.last(where: { $0.from <= s.today })?.weekday
@@ -165,16 +173,17 @@ extension AppDatabase {
             s.total = s.days.count
             s.month = s.days.keys.filter { $0.prefix(7) == s.today.prefix(7) }.count
             s.year = s.days.keys.filter { $0.prefix(4) == s.today.prefix(4) }.count
-            guard let first = s.days.keys.min() else {
-                s.makeupDays = try Self.makeupCandidates(db, s: s, now: now)
-                s.makeupLeft = try Self.makeupLeft(db, now: now)
-                for d in s.makeupDays {
-                    s.makeupStreak[d] = Self.currentStreak(checked: [d], todayChecked: false, now: now, rest: rest)
-                }
-                return s
-            }
-            // 连续：今天打了从今天数，没打从昨天数；休息日没打跳过
             let checked = Set(s.days.keys)
+            s.makeupLeft = try Self.makeupLeft(db, now: now)
+            let firstTrackedDay = try Self.firstTrackedDay(db)
+            s.missedDays = try Self.makeupWindow(now)
+                .filter { !checked.contains($0) && !rest($0) }
+                .filter { try Self.canMakeUpTrackedDay(db, day: $0, firstTrackedDay: firstTrackedDay) }
+            for day in s.makeupDays {
+                s.makeupStreak[day] = Self.currentStreak(checked: checked.union([day]), todayChecked: s.todayChecked, now: now, rest: rest)
+            }
+
+            guard let first = checked.min() else { return s }
             s.current = Self.currentStreak(checked: checked, todayChecked: s.todayChecked, now: now, rest: rest)
             // 最长连续：从第一次打卡到今天（今天没打不算断）
             var run = 0, d = first
@@ -192,12 +201,6 @@ extension AppDatabase {
                 while missed < s.today && rest(missed) { j += 1; missed = Self.revisitDay(Self.bounds(day: last).0, plus: j) }
                 let recorded = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM streak_break WHERE day = ?", arguments: [missed]) ?? 0
                 if missed < s.today, missed >= key(-7), recorded == 0 { s.brokenOn = missed }
-            }
-            s.makeupDays = try Self.makeupCandidates(db, s: s, now: now)
-            s.makeupLeft = try Self.makeupLeft(db, now: now)
-            // 6.3.5：补签哪一天能把连续接到几天
-            for d in s.makeupDays {
-                s.makeupStreak[d] = Self.currentStreak(checked: checked.union([d]), todayChecked: s.todayChecked, now: now, rest: rest)
             }
             return s
         }
@@ -221,8 +224,11 @@ extension AppDatabase {
 
     /// 本月还能补签几次
     static func makeupLeft(_ db: Database, now: Date) throws -> Int {
-        let month = String(revisitDay(now).prefix(7))
-        let used = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM daily_checkin WHERE status = 'makeup' AND substr(day, 1, 7) = ?", arguments: [month]) ?? 0
+        guard let month = Calendar.current.dateInterval(of: .month, for: now) else { return 0 }
+        // 补签写入时的 updatedAt 是操作时间。补上个月的日期也占用本月的次数。
+        let used = try Int.fetchOne(db, sql: """
+            SELECT COUNT(*) FROM daily_checkin WHERE status = 'makeup' AND updatedAt >= ? AND updatedAt < ?
+            """, arguments: [month.start, month.end]) ?? 0
         return max(0, makeupPerMonth - used)
     }
 
@@ -237,35 +243,46 @@ extension AppDatabase {
         return false
     }
 
-    /// 可以补签的日子：最近 3 天（不含今天）里没打卡、有检查记录的
-    static func makeupCandidates(_ db: Database, s: CheckinSummary, now: Date) throws -> [String] {
-        guard try makeupLeft(db, now: now) > 0 else { return [] }
-        return try (1...makeupWindowDays).map { revisitDay(now, plus: -$0) }
-            .filter { s.days[$0] == nil }
-            .filter { try hadActivity(db, day: $0) }
+    private static func makeupWindow(_ now: Date) -> [String] {
+        (1...makeupWindowDays).map { revisitDay(now, plus: -$0) }
     }
 
-    /// 补签：补写那天的日评，记为“补记”
-    func makeUpCheckin(day: String, score: SelfScore, note: String, now: Date = Date()) throws {
+    private static func firstTrackedDay(_ db: Database) throws -> String? {
+        try String.fetchOne(db, sql: "SELECT MIN(day) FROM daily_checkin")
+    }
+
+    /// 已经开始使用日课的日期都可补；只有旧式学习日志的日期也可补。
+    private static func canMakeUpTrackedDay(_ db: Database, day: String, firstTrackedDay: String?) throws -> Bool {
+        if let firstTrackedDay, day >= firstTrackedDay { return true }
+        return try hadActivity(db, day: day)
+    }
+
+    func makeUpCheckin(day: String, score: SelfScore?, note: String, now: Date = Date()) throws {
         try writer.write { db in
-            let today = Self.revisitDay(now)
-            guard day < today, day >= Self.revisitDay(now, plus: -Self.makeupWindowDays) else {
-                throw CheckinMakeupError(message: "只能补最近 \(Self.makeupWindowDays) 天内的日子。")
+            guard Self.makeupWindow(now).contains(day) else {
+                throw CheckinMakeupError(message: "只能补今天以前、过去 \(Self.makeupWindowDays) 天内的日子。")
             }
             let status = try String.fetchOne(db, sql: "SELECT status FROM daily_checkin WHERE day = ?", arguments: [day])
             guard status == nil else { throw CheckinMakeupError(message: "这一天已经打过卡了。") }
+            guard try !Self.isRestDay(day, changes: Self.restDayChanges(db)) else {
+                throw CheckinMakeupError(message: "这一天是休息日，无需补签。")
+            }
+            guard try Self.canMakeUpTrackedDay(db, day: day, firstTrackedDay: Self.firstTrackedDay(db)) else {
+                throw CheckinMakeupError(message: "这一天还没有开始使用日课。")
+            }
             guard try Self.makeupLeft(db, now: now) > 0 else { throw CheckinMakeupError(message: "本月的 \(Self.makeupPerMonth) 次补签已经用完。") }
-            guard try Self.hadActivity(db, day: day) else { throw CheckinMakeupError(message: "这一天没有检查记录，不能补签。") }
             let (start, end) = Self.bounds(day: day)
             let m = try Self.mastery(db, start: start, end: end)
             let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
             try db.execute(sql: """
                 INSERT INTO daily_checkin(day, status, selfScore, note, masteryGood, masteryMid, masteryBad, createdAt, updatedAt)
                 VALUES (?, 'makeup', ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(day) DO UPDATE SET status = 'makeup', selfScore = excluded.selfScore, note = excluded.note,
+                ON CONFLICT(day) DO UPDATE SET status = 'makeup',
+                    selfScore = COALESCE(excluded.selfScore, daily_checkin.selfScore),
+                    note = COALESCE(NULLIF(excluded.note, ''), daily_checkin.note),
                     masteryGood = excluded.masteryGood, masteryMid = excluded.masteryMid, masteryBad = excluded.masteryBad,
                     updatedAt = excluded.updatedAt
-                """, arguments: [day, score.rawValue, text, m.good, m.mid, m.bad, now, now])
+                """, arguments: [day, score?.rawValue, text, m.good, m.mid, m.bad, now, now])
         }
     }
 
