@@ -118,6 +118,7 @@ extension LibraryStore {
             try db.makeUpCheckin(day: day, score: score, note: note)
             refreshCheckin()
             dailyCheckRevision += 1
+            if checkin.makeupDays.isEmpty { resumeExamAfterMakeup() }
             return nil
         } catch let e as CheckinMakeupError {
             return e.message

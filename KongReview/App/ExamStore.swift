@@ -76,6 +76,12 @@ extension LibraryStore {
         selection = .dailyCheck
     }
 
+    /// 补签结束后回到今天的卷子，沿用已保存的答题进度。
+    func resumeExamAfterMakeup() {
+        if selection != .dailyCheck { openExam() }
+        examResumeRequested = true
+    }
+
     /// 今天的摘录：沿用当天已抽好的一组（今日回顾的同一组与进度）；还没抽就按每天的加权抽样抽一组，
     /// 忘了的摘录（补考）排在最前、占每日条数的名额
     func todayReviewSession(now: Date = Date()) throws -> ReviewSessionRecord {

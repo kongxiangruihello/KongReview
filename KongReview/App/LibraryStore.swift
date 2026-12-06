@@ -114,6 +114,7 @@ final class LibraryStore {
     /// 5.2.0：今日检查（各组已做 / 应做）
     var dailyCheck = DailyCheckState.empty
     var dailyCheckRevision = 0
+    var examResumeRequested = false
     /// 6.0.4：今天要标注的文章，与正在标注的一篇
     var annotate = AnnotateToday.empty
     var annotating: AnnotateRequest?

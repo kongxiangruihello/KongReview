@@ -88,6 +88,46 @@ final class V635MakeupTests: XCTestCase {
         }
     }
 
+    func testLastMakeupOpensTodayExamAtSavedProgress() throws {
+        let db = try AppDatabase(DatabaseQueue())
+        let now = Date()
+        let today = ReviewSessionRecord.dayString(now)
+        let yesterday = AppDatabase.revisitDay(now, plus: -1)
+        let previous = AppDatabase.revisitDay(now, plus: -2)
+        let firstDay = AppDatabase.revisitDay(now, plus: -3)
+        try db.writer.write { conn in
+            try conn.execute(
+                sql: "INSERT INTO daily_checkin(day, status, createdAt, updatedAt) VALUES (?, 'checked', ?, ?)",
+                arguments: [firstDay, now, now])
+        }
+        let answered = try XCTUnwrap(db.save(Highlight(text: "已答的一条")).id)
+        let next = try XCTUnwrap(db.save(Highlight(text: "还没答的一条")).id)
+        let key = ReviewSessionRecord.key(theme: nil)
+        let defaults = UserDefaults.standard
+        let oldSession = defaults.object(forKey: key)
+        let oldBudget = defaults.object(forKey: ExamSettings.minutesKey)
+        defer {
+            defaults.set(oldSession, forKey: key)
+            defaults.set(oldBudget, forKey: ExamSettings.minutesKey)
+        }
+        defaults.removeObject(forKey: ExamSettings.minutesKey)
+        ReviewSessionRecord(day: today, regularIds: [answered, next], masteryIds: [], position: 1).save(key: key)
+        let store = LibraryStore(db: db)
+
+        XCTAssertNotNil(store.makeUpCheckin(day: today, score: nil, note: ""))
+        XCTAssertFalse(store.examResumeRequested)
+        XCTAssertNil(store.makeUpCheckin(day: yesterday, score: nil, note: ""))
+        XCTAssertEqual(store.selection, .home)
+        XCTAssertFalse(store.examResumeRequested)
+
+        XCTAssertNil(store.makeUpCheckin(day: previous, score: nil, note: ""))
+        XCTAssertEqual(store.selection, .dailyCheck)
+        XCTAssertTrue(store.examResumeRequested)
+        XCTAssertEqual(store.examPaper(now: now).highlights.compactMap(\.id), [next])
+        XCTAssertEqual(ReviewSessionRecord.load(key: key)?.position, 1)
+        XCTAssertFalse(store.checkin.todayChecked)
+    }
+
     /// 从没打过卡也能补：补后连续 1 天
     func testMakeupWithNoCheckinsYet() throws {
         let db = try AppDatabase(DatabaseQueue())
