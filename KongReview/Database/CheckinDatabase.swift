@@ -243,31 +243,42 @@ extension AppDatabase {
         return try hadActivity(db, day: day)
     }
 
+    static func validateMakeupDay(_ db: Database, day: String, now: Date) throws {
+        guard makeupWindow(now).contains(day) else {
+            throw CheckinMakeupError(message: "只能补今天以前、过去 \(makeupWindowDays) 天内的日子。")
+        }
+        let status = try String.fetchOne(db, sql: "SELECT status FROM daily_checkin WHERE day = ?", arguments: [day])
+        guard status == nil else { throw CheckinMakeupError(message: "这一天已经打过卡了。") }
+        guard try !isRestDay(day, changes: restDayChanges(db)) else {
+            throw CheckinMakeupError(message: "这一天是休息日，无需补签。")
+        }
+        guard try canMakeUpTrackedDay(db, day: day, firstTrackedDay: firstTrackedDay(db)) else {
+            throw CheckinMakeupError(message: "这一天还没有开始使用日课。")
+        }
+    }
+
     func makeUpCheckin(day: String, score: SelfScore?, note: String, now: Date = Date()) throws {
         try writer.write { db in
-            guard Self.makeupWindow(now).contains(day) else {
-                throw CheckinMakeupError(message: "只能补今天以前、过去 \(Self.makeupWindowDays) 天内的日子。")
-            }
-            let status = try String.fetchOne(db, sql: "SELECT status FROM daily_checkin WHERE day = ?", arguments: [day])
-            guard status == nil else { throw CheckinMakeupError(message: "这一天已经打过卡了。") }
-            guard try !Self.isRestDay(day, changes: Self.restDayChanges(db)) else {
-                throw CheckinMakeupError(message: "这一天是休息日，无需补签。")
-            }
-            guard try Self.canMakeUpTrackedDay(db, day: day, firstTrackedDay: Self.firstTrackedDay(db)) else {
-                throw CheckinMakeupError(message: "这一天还没有开始使用日课。")
+            try Self.validateMakeupDay(db, day: day, now: now)
+            let lesson = try Self.makeupLessonProgress(db, day: day)
+            guard try Self.dailyPlan(db, day: day)?.lessonDone == true || lesson?.isComplete == true else {
+                throw CheckinMakeupError(message: "请先完成所选日期的日课，再确认补签。")
             }
             let (start, end) = Self.bounds(day: day)
             let m = try Self.mastery(db, start: start, end: end)
+            let answered = lesson?.answers.count ?? 0
             let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
             try db.execute(sql: """
-                INSERT INTO daily_checkin(day, status, selfScore, note, masteryGood, masteryMid, masteryBad, createdAt, updatedAt)
-                VALUES (?, 'makeup', ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO daily_checkin(day, status, selfScore, note, masteryGood, masteryMid, masteryBad, doneCount, dueCount, createdAt, updatedAt)
+                VALUES (?, 'makeup', ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(day) DO UPDATE SET status = 'makeup',
                     selfScore = COALESCE(excluded.selfScore, daily_checkin.selfScore),
                     note = COALESCE(NULLIF(excluded.note, ''), daily_checkin.note),
                     masteryGood = excluded.masteryGood, masteryMid = excluded.masteryMid, masteryBad = excluded.masteryBad,
+                    doneCount = daily_checkin.doneCount + excluded.doneCount,
+                    dueCount = MAX(daily_checkin.dueCount, daily_checkin.doneCount + excluded.doneCount),
                     updatedAt = excluded.updatedAt
-                """, arguments: [day, score?.rawValue, text, m.good, m.mid, m.bad, now, now])
+                """, arguments: [day, score?.rawValue, text, m.good, m.mid, m.bad, answered, answered, now, now])
         }
     }
 
