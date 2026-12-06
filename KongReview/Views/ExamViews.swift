@@ -15,7 +15,9 @@ struct ExamView: View {
     @State private var turn = 0
     /// 6.3.4：还在等的补考与新录
     @State private var backlog: (retests: Int, fresh: Int) = (0, 0)
-    @State private var loaded = false
+    @State private var loadedSession: String?
+    private var loaded: Bool { loadedSession != nil }
+    private static let workAnchor = "exam-current-work"
     @State private var reload = 0
     @State private var revealed = false
     @State private var myAnswer = ""
@@ -30,20 +32,30 @@ struct ExamView: View {
     @FocusState private var typing: Bool
 
     var body: some View {
+        ScrollViewReader { proxy in
+            examScrollView(proxy)
+        }
+    }
+
+    private func examScrollView(_ proxy: ScrollViewProxy) -> some View {
         let state = store.dailyCheck
-        ScrollView {
+        let session = "\(store.today)|\(reload)"
+        return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header(state)
                 MakeupCard()   // 6.3.5
                 CheckinStatusStrip()
                 StreakBreakPrompt()
-                if !loaded {
-                    ProgressView().frame(maxWidth: .infinity).padding(40)
-                } else if let q = current {
-                    questionView(q).id(q.key)
-                } else {
-                    finished(state)
+                Group {
+                    if !loaded {
+                        ProgressView().frame(maxWidth: .infinity).padding(40)
+                    } else if let q = current {
+                        questionView(q).id(q.key)
+                    } else {
+                        finished(state)
+                    }
                 }
+                .id(Self.workAnchor)
                 if loaded { jotBar }
                 AnnotateSection()
                 if loaded && (current == nil || store.examHandedIn) {
@@ -58,7 +70,19 @@ struct ExamView: View {
         }
         .background(ReviewPalette.page)
         .navigationTitle("今日日课")
-        .task(id: "\(store.today)|\(reload)") { load() }
+        .task(id: "\(session)|\(store.examResumeRequested)") {
+            if loadedSession != session || (store.examResumeRequested && current == nil) {
+                load()
+                loadedSession = session
+            }
+            guard store.examResumeRequested else { return }
+            if current != nil, store.examHandedIn { store.examHandedIn = false }
+            // 等补签卡片收起、题目布局更新后，再滚动到题面。
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            proxy.scrollTo(Self.workAnchor, anchor: .top)
+            store.examResumeRequested = false
+        }
         // 6.3.2：在原来的编辑窗口里改了记忆卡、摘录，保存后卷面换成改过的内容
         .onChange(of: store.revision) {
             if let q = current, let fresh = store.examRefreshed(q), fresh != q { current = fresh }
@@ -93,7 +117,6 @@ struct ExamView: View {
         remark = ""
         typing = false
         loadFresh()
-        loaded = true
     }
 
     private func next() {

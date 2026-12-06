@@ -86,9 +86,16 @@ struct MakeupCard: View {
         if justDone != nil || !summary.makeupDays.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 if let done = justDone {
-                    Label("已补签 \(Self.dateLabel(done.day)) · 连续打卡 \(done.streak) 天",
-                          systemImage: "checkmark.seal.fill")
-                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(ReviewPalette.done)
+                    HStack {
+                        Label("已补签 \(Self.dateLabel(done.day)) · 连续打卡 \(done.streak) 天",
+                              systemImage: "checkmark.seal.fill")
+                            .font(.system(size: 13, weight: .semibold)).foregroundStyle(ReviewPalette.done)
+                        if !summary.makeupDays.isEmpty {
+                            Spacer()
+                            Button("继续今日日课") { store.resumeExamAfterMakeup() }
+                                .buttonStyle(.link).handCursor()
+                        }
+                    }
                 }
                 if !summary.makeupDays.isEmpty {
                     let selected = picked.flatMap { summary.makeupDays.contains($0) ? $0 : nil } ?? Self.defaultDay(summary)
