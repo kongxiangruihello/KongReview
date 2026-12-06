@@ -51,8 +51,7 @@ extension LibraryStore {
     func refreshCheckin() {
         let before = checkin
         checkin = (try? db.checkinSummary()) ?? .empty
-        if checkin.todayChecked != before.todayChecked || checkin.makeupStreak != before.makeupStreak
-            || checkin.makeupAvailableCount != before.makeupAvailableCount {
+        if checkin.todayChecked != before.todayChecked || checkin.makeupStreak != before.makeupStreak {
             onCheckinChanged?()
         }
     }
