@@ -18,8 +18,8 @@ struct CheckinStatusStrip: View {
                 Label("日课做完（或答过题后收工）并写下日评即打卡", systemImage: "seal").foregroundStyle(ReviewPalette.sub)
             }
             // 6.3.5：有可以补签的日子，在这一行也标出来
-            if !c.makeupDays.isEmpty {
-                Label("可补签 \(c.makeupDays.count) 天", systemImage: "calendar.badge.plus")
+            if c.makeupAvailableCount > 0 {
+                Label("可补签 \(c.makeupAvailableCount) 次", systemImage: "calendar.badge.plus")
                     .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(ReviewPalette.pending)
                     .padding(.horizontal, 7).padding(.vertical, 2)
                     .background(ReviewPalette.pendingSoft, in: Capsule())
@@ -91,11 +91,12 @@ struct MakeupCard: View {
                         .font(.system(size: 13, weight: .semibold)).foregroundStyle(ReviewPalette.done)
                 }
                 if !summary.missedDays.isEmpty {
-                    dateList(summary)
-                    if let day = picked.flatMap({ summary.makeupDays.contains($0) ? $0 : nil }) ?? Self.defaultDay(summary) {
-                        MakeupForm(day: day) {
+                    let selected = picked.flatMap { summary.makeupDays.contains($0) ? $0 : nil } ?? Self.defaultDay(summary)
+                    dateList(summary, selected: selected)
+                    if let day = selected {
+                        MakeupForm(day: day, isContinuing: justDone != nil) {
                             justDone = (day, store.checkin.current)
-                            picked = nil
+                            picked = Self.defaultDay(store.checkin)
                         }
                         .id(day)
                     }
@@ -108,14 +109,13 @@ struct MakeupCard: View {
         }
     }
 
-    private func dateList(_ summary: CheckinSummary) -> some View {
-        let selected = picked.flatMap { summary.makeupDays.contains($0) ? $0 : nil } ?? Self.defaultDay(summary)
-        return VStack(alignment: .leading, spacing: 6) {
+    private func dateList(_ summary: CheckinSummary, selected: String?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Label("漏签日期", systemImage: "calendar.badge.plus")
+                Label("漏签 \(summary.missedDays.count) 天", systemImage: "calendar.badge.plus")
                     .font(.system(size: 17, weight: .semibold)).foregroundStyle(ReviewPalette.ink)
                 Spacer(minLength: 8)
-                Text(summary.makeupLeft > 0 ? "本月还可补 \(summary.makeupLeft) 次" : "本月补签次数已用完")
+                Text(summary.makeupAvailableCount > 0 ? "还可补签 \(summary.makeupAvailableCount) 次" : "本月补签次数已用完")
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(ReviewPalette.sub)
             }
             ForEach(summary.missedDays, id: \.self) { day in
@@ -129,7 +129,7 @@ struct MakeupCard: View {
                     dateRow(day, selected: false, streak: nil)
                 }
             }
-            Text("可补过去 \(AppDatabase.makeupWindowDays) 天的漏签，休息日无需补签。")
+            Text("本月已用 \(AppDatabase.makeupPerMonth - summary.makeupLeft) / \(AppDatabase.makeupPerMonth) 次。可补过去 \(AppDatabase.makeupWindowDays) 天的漏签，休息日无需补签。")
                 .font(.system(size: 12)).foregroundStyle(ReviewPalette.sub)
         }
     }
@@ -175,6 +175,7 @@ struct MakeupCard: View {
 private struct MakeupForm: View {
     @Environment(LibraryStore.self) private var store
     let day: String
+    let isContinuing: Bool
     let onDone: () -> Void
     @State private var score: SelfScore?
     @State private var note = ""
@@ -204,7 +205,7 @@ private struct MakeupForm: View {
                 error = store.makeUpCheckin(day: day, score: score, note: note)
                 if error == nil { onDone() }
             } label: {
-                Label("补签 \(MakeupCard.dateLabel(day))", systemImage: "checkmark.seal")
+                Label("\(isContinuing ? "继续补签" : "补签") \(MakeupCard.dateLabel(day))", systemImage: "checkmark.seal")
                     .font(.system(size: 13, weight: .semibold))
                     .padding(.horizontal, 14).padding(.vertical, 6)
                     .background(ReviewPalette.pending, in: RoundedRectangle(cornerRadius: 8))
