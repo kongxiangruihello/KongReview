@@ -97,7 +97,7 @@ final class ReminderScheduler {
         // 6.3.5：今天这条提醒里顺带说可以补签的日子
         let makeupNote: String = {
             guard let c = QuickCaptureController.shared.store?.checkin, let day = MakeupCard.defaultDay(c) else { return "" }
-            return "还可补签 \(c.makeupAvailableCount) 次，可在日课首页先补 \(MakeupCard.dateLabel(day))（补后连续 \(c.makeupStreak[day] ?? 0) 天）。"
+            return "还可补签 \(c.makeupDays.count) 天，可在日课首页先补 \(MakeupCard.dateLabel(day))（补后连续 \(c.makeupStreak[day] ?? 0) 天）。"
         }()
         let fires = enabled ? CheckinReminderPlan.fires(now: Date(), hour: hour, minute: minute, checkedToday: checked) : []
         let center = self.center

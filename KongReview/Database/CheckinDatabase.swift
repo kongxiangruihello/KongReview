@@ -10,7 +10,7 @@ import KongReviewCore
 // 天数：连续（从今天、今天未打卡则从昨天往前数；休息日不打卡不断，打了照样算）、最长连续、累计、本月、本年。
 // 连续中断后不显示“0 天”，改显示本月打卡几天；首页可记一句中断原因（出差、生病、课多、其他），只记录不评判。
 // 休息日：每周至多 1 天（默认不设）。每次改动按“自哪天起生效”记下，改设置不改写过去的连续天数。
-// 补签：每月 2 次，可补过去 7 天内开始使用日课后漏签的非休息日，自评可选。
+// 补签：可逐日补过去 7 天内开始使用日课后漏签的非休息日，自评可选。
 // 旧记录：升级时把 5.2.2 之前有回顾或记忆卡记录的日子记为“旧记录”打卡（无自评），连续天数不因升级归零。
 // 依据：Silverman 与 Barasch（2023）发现，显示断掉的连续会让人更可能放弃；可以“修复”或归因于外部时，这种影响减弱。
 
@@ -67,12 +67,8 @@ struct CheckinSummary: Equatable, Sendable {
     var year = 0
     /// 连续中断时，断在哪一天（最后一次打卡之后第一个既没打卡、也不是休息日的日子）；近 7 天内且还没记原因才给
     var brokenOn: String?
-    /// 仍在补签期限内的漏签日（新的在前），次数用完时也显示这些日期。
-    var missedDays: [String] = []
-    var makeupLeft = 0
-    /// 候选日期可以多于剩余次数。界面提示用实际最多可补的天数。
-    var makeupAvailableCount: Int { min(makeupLeft, missedDays.count) }
-    var makeupDays: [String] { makeupLeft > 0 ? missedDays : [] }
+    /// 仍可补签的日期，最新日期在前。
+    var makeupDays: [String] = []
     /// 6.3.5：补签这一天后，连续打卡会是几天（按可以补签的日子各算一次）
     var makeupStreak: [String: Int] = [:]
     var restWeekday: Int?
@@ -88,7 +84,6 @@ struct CheckinMakeupError: LocalizedError {
 
 extension AppDatabase {
     static let restDaysKey = "checkin.restDays"
-    static let makeupPerMonth = 2
     static let makeupWindowDays = 7
 
     // MARK: 迁移
@@ -176,9 +171,8 @@ extension AppDatabase {
             s.month = s.days.keys.filter { $0.prefix(7) == s.today.prefix(7) }.count
             s.year = s.days.keys.filter { $0.prefix(4) == s.today.prefix(4) }.count
             let checked = Set(s.days.keys)
-            s.makeupLeft = try Self.makeupLeft(db, now: now)
             let firstTrackedDay = try Self.firstTrackedDay(db)
-            s.missedDays = try Self.makeupWindow(now)
+            s.makeupDays = try Self.makeupWindow(now)
                 .filter { !checked.contains($0) && !rest($0) }
                 .filter { try Self.canMakeUpTrackedDay(db, day: $0, firstTrackedDay: firstTrackedDay) }
             for day in s.makeupDays {
@@ -224,16 +218,6 @@ extension AppDatabase {
 
     // MARK: 补签
 
-    /// 本月还能补签几次
-    static func makeupLeft(_ db: Database, now: Date) throws -> Int {
-        guard let month = Calendar.current.dateInterval(of: .month, for: now) else { return 0 }
-        // 补签写入时的 updatedAt 是操作时间。补上个月的日期也占用本月的次数。
-        let used = try Int.fetchOne(db, sql: """
-            SELECT COUNT(*) FROM daily_checkin WHERE status = 'makeup' AND updatedAt >= ? AND updatedAt < ?
-            """, arguments: [month.start, month.end]) ?? 0
-        return max(0, makeupPerMonth - used)
-    }
-
     /// 某天有没有检查记录：今日检查已做、回顾或记忆卡、重温、自测
     static func hadActivity(_ db: Database, day: String) throws -> Bool {
         if (try Int.fetchOne(db, sql: "SELECT doneCount FROM daily_checkin WHERE day = ?", arguments: [day]) ?? 0) > 0 { return true }
@@ -272,7 +256,6 @@ extension AppDatabase {
             guard try Self.canMakeUpTrackedDay(db, day: day, firstTrackedDay: Self.firstTrackedDay(db)) else {
                 throw CheckinMakeupError(message: "这一天还没有开始使用日课。")
             }
-            guard try Self.makeupLeft(db, now: now) > 0 else { throw CheckinMakeupError(message: "本月的 \(Self.makeupPerMonth) 次补签已经用完。") }
             let (start, end) = Self.bounds(day: day)
             let m = try Self.mastery(db, start: start, end: end)
             let text = note.trimmingCharacters(in: .whitespacesAndNewlines)

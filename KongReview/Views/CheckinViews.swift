@@ -18,8 +18,8 @@ struct CheckinStatusStrip: View {
                 Label("日课做完（或答过题后收工）并写下日评即打卡", systemImage: "seal").foregroundStyle(ReviewPalette.sub)
             }
             // 6.3.5：有可以补签的日子，在这一行也标出来
-            if c.makeupAvailableCount > 0 {
-                Label("可补签 \(c.makeupAvailableCount) 次", systemImage: "calendar.badge.plus")
+            if !c.makeupDays.isEmpty {
+                Label("可补签 \(c.makeupDays.count) 天", systemImage: "calendar.badge.plus")
                     .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(ReviewPalette.pending)
                     .padding(.horizontal, 7).padding(.vertical, 2)
                     .background(ReviewPalette.pendingSoft, in: Capsule())
@@ -83,14 +83,14 @@ struct MakeupCard: View {
 
     var body: some View {
         let summary = store.checkin
-        if justDone != nil || !summary.missedDays.isEmpty {
+        if justDone != nil || !summary.makeupDays.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 if let done = justDone {
                     Label("已补签 \(Self.dateLabel(done.day)) · 连续打卡 \(done.streak) 天",
                           systemImage: "checkmark.seal.fill")
                         .font(.system(size: 13, weight: .semibold)).foregroundStyle(ReviewPalette.done)
                 }
-                if !summary.missedDays.isEmpty {
+                if !summary.makeupDays.isEmpty {
                     let selected = picked.flatMap { summary.makeupDays.contains($0) ? $0 : nil } ?? Self.defaultDay(summary)
                     dateList(summary, selected: selected)
                     if let day = selected {
@@ -111,46 +111,31 @@ struct MakeupCard: View {
 
     private func dateList(_ summary: CheckinSummary, selected: String?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Label("漏签 \(summary.missedDays.count) 天", systemImage: "calendar.badge.plus")
-                    .font(.system(size: 17, weight: .semibold)).foregroundStyle(ReviewPalette.ink)
-                Spacer(minLength: 8)
-                Text(summary.makeupAvailableCount > 0 ? "还可补签 \(summary.makeupAvailableCount) 次" : "本月补签次数已用完")
-                    .font(.system(size: 12, weight: .medium)).foregroundStyle(ReviewPalette.sub)
-            }
-            ForEach(summary.missedDays, id: \.self) { day in
-                if summary.makeupLeft > 0 {
-                    Button { picked = day } label: {
-                        dateRow(day, selected: day == selected, streak: summary.makeupStreak[day])
-                    }
-                    .buttonStyle(.plain).handCursor()
-                    .accessibilityAddTraits(day == selected ? .isSelected : [])
-                } else {
-                    dateRow(day, selected: false, streak: nil)
+            Label("可补签 \(summary.makeupDays.count) 天", systemImage: "calendar.badge.plus")
+                .font(.system(size: 17, weight: .semibold)).foregroundStyle(ReviewPalette.ink)
+            ForEach(summary.makeupDays, id: \.self) { day in
+                Button { picked = day } label: {
+                    dateRow(day, selected: day == selected, streak: summary.makeupStreak[day] ?? 0)
                 }
+                .buttonStyle(.plain).handCursor()
+                .accessibilityAddTraits(day == selected ? .isSelected : [])
             }
-            Text("本月已用 \(AppDatabase.makeupPerMonth - summary.makeupLeft) / \(AppDatabase.makeupPerMonth) 次。可补过去 \(AppDatabase.makeupWindowDays) 天的漏签，休息日无需补签。")
+            Text("可逐日补签过去 \(AppDatabase.makeupWindowDays) 天的漏签，休息日无需补签。")
                 .font(.system(size: 12)).foregroundStyle(ReviewPalette.sub)
         }
     }
 
-    private func dateRow(_ day: String, selected: Bool, streak: Int?) -> some View {
+    private func dateRow(_ day: String, selected: Bool, streak: Int) -> some View {
         HStack(spacing: 8) {
-            if streak != nil {
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(selected ? ReviewPalette.pending : ReviewPalette.sub)
-                    .accessibilityHidden(true)
-            }
+            Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                .foregroundStyle(selected ? ReviewPalette.pending : ReviewPalette.sub)
+                .accessibilityHidden(true)
             Text(Self.dateLabel(day))
                 .font(.system(size: 13, weight: selected ? .semibold : .regular))
                 .foregroundStyle(ReviewPalette.ink)
             Spacer(minLength: 8)
-            if let streak {
-                Text("补签后连续 \(streak) 天")
-                    .font(.system(size: 12)).foregroundStyle(ReviewPalette.sub)
-            } else {
-                Text("漏签").font(.system(size: 12)).foregroundStyle(ReviewPalette.sub)
-            }
+            Text("补签后连续 \(streak) 天")
+                .font(.system(size: 12)).foregroundStyle(ReviewPalette.sub)
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .background(selected ? ReviewPalette.pendingSoft : ReviewPalette.card, in: RoundedRectangle(cornerRadius: 6))

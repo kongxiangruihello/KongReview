@@ -60,28 +60,32 @@ final class V635MakeupTests: XCTestCase {
         try db.makeUpCheckin(day: key(-1), score: .three, note: "", now: d(0, hour: 1))
         let mid = try db.checkinSummary(now: d(0, hour: 1))
         XCTAssertEqual(mid.makeupStreak[key(-2)], 10)
-        XCTAssertEqual(mid.makeupAvailableCount, 1)
         XCTAssertEqual(MakeupCard.defaultDay(mid), key(-2))
         try db.makeUpCheckin(day: key(-2), score: .three, note: "", now: d(0, hour: 1))
         XCTAssertEqual(try db.checkinSummary(now: d(0, hour: 1)).current, 10)
     }
 
-    func testAvailableMakeupCountRespectsQuotaWhileKeepingDateChoices() throws {
+    func testThreeMissedDatesRemainAvailableAfterTwoEarlierMakeups() throws {
         let db = try AppDatabase(DatabaseQueue())
-        try mark(db, [-8])
-        try db.makeUpCheckin(day: key(-4), score: nil, note: "", now: d(-3))
+        try mark(db, [11, 12]) // 11 月 29 日及 30 日。
+        try db.makeUpCheckin(day: key(13), score: nil, note: "", now: d(15))
+        try db.makeUpCheckin(day: key(15), score: nil, note: "", now: d(16))
 
-        let before = try db.checkinSummary(now: d(0))
-        XCTAssertGreaterThan(before.missedDays.count, 1)
-        XCTAssertEqual(before.makeupAvailableCount, 1)
-        XCTAssertTrue(before.makeupDays.contains(key(-2)), "仍可从多个日期中任选一天")
+        let now = d(18) // 12 月 6 日。
+        let dates = [key(17), key(16), key(14)] // 12 月 5 日、4 日、2 日。
+        for (index, day) in dates.enumerated() {
+            let summary = try db.checkinSummary(now: now)
+            XCTAssertEqual(summary.makeupDays, Array(dates.dropFirst(index)))
+            XCTAssertEqual(MakeupCard.defaultDay(summary), day)
+            try db.makeUpCheckin(day: day, score: nil, note: "", now: now)
+        }
 
-        try db.makeUpCheckin(day: key(-2), score: nil, note: "", now: d(0))
-        let after = try db.checkinSummary(now: d(0))
-        XCTAssertEqual(after.makeupAvailableCount, 0)
-        XCTAssertTrue(after.missedDays.contains(key(-1)))
-        XCTAssertNil(MakeupCard.defaultDay(after))
-        XCTAssertThrowsError(try db.makeUpCheckin(day: key(-1), score: nil, note: "", now: d(0)))
+        let after = try db.checkinSummary(now: now)
+        XCTAssertTrue(after.makeupDays.isEmpty)
+        XCTAssertEqual(after.current, 7)
+        for day in dates {
+            XCTAssertEqual(after.days[day]?.status, .makeup)
+        }
     }
 
     /// 从没打过卡也能补：补后连续 1 天

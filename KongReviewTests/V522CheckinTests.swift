@@ -116,7 +116,6 @@ final class V522CheckinTests: XCTestCase {
         db.log(ReviewEvent(kind: .keep, highlightId: h.id, at: d(-8)))
         var s = try db.checkinSummary(now: d(0))
         XCTAssertEqual(s.makeupDays, [key(-2)])
-        XCTAssertEqual(s.makeupLeft, 2)
         XCTAssertThrowsError(try db.makeUpCheckin(day: key(-3), score: .three, note: "", now: d(0)), "还没有使用日课")
         XCTAssertThrowsError(try db.makeUpCheckin(day: key(-8), score: .three, note: "", now: d(0)), "超出 7 天")
         XCTAssertThrowsError(try db.makeUpCheckin(day: key(0), score: .three, note: "", now: d(0)), "今天不用补签")
@@ -127,22 +126,15 @@ final class V522CheckinTests: XCTestCase {
         XCTAssertEqual(sc.note, "补一句")
         XCTAssertThrowsError(try db.makeUpCheckin(day: key(-2), score: .five, note: "", now: d(0)), "已经打过卡")
         s = try db.checkinSummary(now: d(0))
-        XCTAssertEqual(s.makeupLeft, 1)
         XCTAssertEqual(s.days[key(-2)]?.status, .makeup)
         XCTAssertEqual(s.makeupDays, [key(-1)])
-        // 每月 2 次
         try db.makeUpCheckin(day: key(-1), score: .three, note: "", now: d(0))
-        db.log(ReviewEvent(kind: .card, cardId: 1, answer: 3, at: d(1)))
-        XCTAssertEqual(try db.checkinSummary(now: d(2)).makeupLeft, 0)
-        XCTAssertTrue(try db.checkinSummary(now: d(2)).makeupDays.isEmpty)
-        XCTAssertEqual(try db.checkinSummary(now: d(2)).missedDays, [key(1), key(0)])
-        XCTAssertThrowsError(try db.makeUpCheckin(day: key(1), score: .three, note: "", now: d(2)), "本月用完")
         XCTAssertEqual(try db.checkinSummary(now: d(0, hour: 1)).current, 2, "补签也算连续：-2、-1")
     }
 
     func testMakeupIncludesBlankDaysWithinWindowAndSkipsRestDays() throws {
         let db = try AppDatabase(DatabaseQueue())
-        XCTAssertTrue(try db.checkinSummary(now: d(0)).missedDays.isEmpty)
+        XCTAssertTrue(try db.checkinSummary(now: d(0)).makeupDays.isEmpty)
         try mark(db, [-9, -5])
         let rest = Calendar.current.component(.weekday, from: d(-3))
         try db.setRestWeekday(rest, now: d(-9))
@@ -155,20 +147,19 @@ final class V522CheckinTests: XCTestCase {
         let score = try db.dailyScore(day: key(-4), now: d(0))
         XCTAssertNil(score.selfScore)
         XCTAssertNil(score.completion, "补签空白日不补造学习成绩")
-        XCTAssertFalse(try db.checkinSummary(now: d(0)).missedDays.contains(key(-4)))
+        XCTAssertFalse(try db.checkinSummary(now: d(0)).makeupDays.contains(key(-4)))
     }
 
-    func testMakeupAcrossMonthBoundaryUsesOperationMonth() throws {
+    func testMakeupAcrossMonthBoundary() throws {
         let db = try AppDatabase(DatabaseQueue())
         try mark(db, [8])
-        // 12 月 1 日补 11 月 30 日及 29 日。
+        // 12 月 1 日可补 11 月 30 日及 29 日。
         try db.makeUpCheckin(day: key(12), score: nil, note: "", now: d(13))
         try db.makeUpCheckin(day: key(11), score: nil, note: "", now: d(13))
-        XCTAssertEqual(try db.checkinSummary(now: d(12)).makeupLeft, 2)
         let december = try db.checkinSummary(now: d(13))
-        XCTAssertEqual(december.makeupLeft, 0)
-        XCTAssertEqual(december.missedDays, [key(10), key(9)])
-        XCTAssertThrowsError(try db.makeUpCheckin(day: key(10), score: nil, note: "", now: d(13)))
+        XCTAssertEqual(december.makeupDays, [key(10), key(9)])
+        XCTAssertEqual(december.days[key(12)]?.status, .makeup)
+        XCTAssertEqual(december.days[key(11)]?.status, .makeup)
     }
 
     func testMakeupPreservesExistingDailyReview() throws {
