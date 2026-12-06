@@ -80,6 +80,8 @@ struct MakeupCard: View {
     @Environment(LibraryStore.self) private var store
     @State private var picked: String?
     @State private var justDone: (day: String, streak: Int)?
+    @State private var lesson: MakeupLessonRequest?
+    @State private var returnToToday = false
 
     var body: some View {
         let summary = store.checkin
@@ -101,11 +103,12 @@ struct MakeupCard: View {
                     let selected = picked.flatMap { summary.makeupDays.contains($0) ? $0 : nil } ?? Self.defaultDay(summary)
                     dateList(summary, selected: selected)
                     if let day = selected {
-                        MakeupForm(day: day, isContinuing: justDone != nil) {
-                            justDone = (day, store.checkin.current)
-                            picked = Self.defaultDay(store.checkin)
+                        Button {
+                            lesson = MakeupLessonRequest(day: day)
+                        } label: {
+                            Label("补做 \(Self.dateLabel(day)) 的日课", systemImage: "list.clipboard")
                         }
-                        .id(day)
+                        .buttonStyle(.borderedProminent).handCursor()
                     }
                 }
             }
@@ -113,6 +116,18 @@ struct MakeupCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(ReviewPalette.pendingSoft.opacity(0.55), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(ReviewPalette.pending.opacity(0.55)))
+            .sheet(item: $lesson, onDismiss: {
+                guard returnToToday else { return }
+                returnToToday = false
+                store.resumeExamAfterMakeup()
+            }) { request in
+                MakeupLessonView(day: request.day) {
+                    justDone = (request.day, store.checkin.current)
+                    picked = Self.defaultDay(store.checkin)
+                    returnToToday = picked == nil
+                    lesson = nil
+                }
+            }
         }
     }
 
@@ -161,53 +176,6 @@ struct MakeupCard: View {
         let date = AppDatabase.bounds(day: key, calendar: calendar).0
         let weekday = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"]
         return "\(parts[0])年\(parts[1])月\(parts[2])日（\(weekday[calendar.component(.weekday, from: date) - 1])）"
-    }
-}
-
-private struct MakeupForm: View {
-    @Environment(LibraryStore.self) private var store
-    let day: String
-    let isContinuing: Bool
-    let onDone: () -> Void
-    @State private var score: SelfScore?
-    @State private var note = ""
-    @State private var error: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text("当天自评（可选）")
-                    .font(.system(size: 12.5, weight: .medium)).foregroundStyle(ReviewPalette.ink)
-                ForEach(SelfScore.allCases) { item in
-                    Button { score = score == item ? nil : item } label: {
-                        VStack(spacing: 1) {
-                            Text("\(item.rawValue)").font(.system(size: 14, weight: .semibold).monospacedDigit())
-                            Text(item.title).font(.system(size: 10))
-                        }
-                        .padding(.horizontal, 8).padding(.vertical, 5)
-                        .background(score == item ? ReviewPalette.accentSoft : ReviewPalette.card, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(score == item ? ReviewPalette.accent : ReviewPalette.hair))
-                        .foregroundStyle(ReviewPalette.ink)
-                    }
-                    .buttonStyle(.plain).handCursor()
-                }
-            }
-            TextField("当天备注（可选）", text: $note).textFieldStyle(.roundedBorder)
-            Button {
-                error = store.makeUpCheckin(day: day, score: score, note: note)
-                if error == nil { onDone() }
-            } label: {
-                Label("\(isContinuing ? "继续补签" : "补签") \(MakeupCard.dateLabel(day))", systemImage: "checkmark.seal")
-                    .font(.system(size: 13, weight: .semibold))
-                    .padding(.horizontal, 14).padding(.vertical, 6)
-                    .background(ReviewPalette.pending, in: RoundedRectangle(cornerRadius: 8))
-                    .foregroundStyle(.white)
-            }
-            .buttonStyle(.plain).handCursor()
-            if let error {
-                Text(error).font(.system(size: 12)).foregroundStyle(ReviewPalette.pending)
-            }
-        }
     }
 }
 

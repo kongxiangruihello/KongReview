@@ -119,7 +119,7 @@ final class V522CheckinTests: XCTestCase {
         XCTAssertThrowsError(try db.makeUpCheckin(day: key(-3), score: .three, note: "", now: d(0)), "还没有使用日课")
         XCTAssertThrowsError(try db.makeUpCheckin(day: key(-8), score: .three, note: "", now: d(0)), "超出 7 天")
         XCTAssertThrowsError(try db.makeUpCheckin(day: key(0), score: .three, note: "", now: d(0)), "今天不用补签")
-        try db.makeUpCheckin(day: key(-2), score: .four, note: " 补一句 ", now: d(0))
+        try checkInCompletedLesson(db, day: key(-2), score: .four, note: " 补一句 ", now: d(0))
         XCTAssertEqual(try status(db, -2), "makeup")
         let sc = try db.dailyScore(day: key(-2), now: d(0))
         XCTAssertEqual(sc.selfScore, .four)
@@ -128,7 +128,7 @@ final class V522CheckinTests: XCTestCase {
         s = try db.checkinSummary(now: d(0))
         XCTAssertEqual(s.days[key(-2)]?.status, .makeup)
         XCTAssertEqual(s.makeupDays, [key(-1)])
-        try db.makeUpCheckin(day: key(-1), score: .three, note: "", now: d(0))
+        try checkInCompletedLesson(db, day: key(-1), score: .three, note: "", now: d(0))
         XCTAssertEqual(try db.checkinSummary(now: d(0, hour: 1)).current, 2, "补签也算连续：-2、-1")
     }
 
@@ -142,7 +142,7 @@ final class V522CheckinTests: XCTestCase {
         XCTAssertEqual(summary.makeupDays, [key(-1), key(-2), key(-4), key(-6), key(-7)])
         XCTAssertThrowsError(try db.makeUpCheckin(day: key(-3), score: nil, note: "", now: d(0)))
         XCTAssertThrowsError(try db.makeUpCheckin(day: key(-8), score: nil, note: "", now: d(0)))
-        try db.makeUpCheckin(day: key(-4), score: nil, note: "", now: d(0))
+        try checkInCompletedLesson(db, day: key(-4), score: nil, note: "", now: d(0))
         XCTAssertEqual(try status(db, -4), "makeup")
         let score = try db.dailyScore(day: key(-4), now: d(0))
         XCTAssertNil(score.selfScore)
@@ -154,8 +154,8 @@ final class V522CheckinTests: XCTestCase {
         let db = try AppDatabase(DatabaseQueue())
         try mark(db, [8])
         // 12 月 1 日可补 11 月 30 日及 29 日。
-        try db.makeUpCheckin(day: key(12), score: nil, note: "", now: d(13))
-        try db.makeUpCheckin(day: key(11), score: nil, note: "", now: d(13))
+        try checkInCompletedLesson(db, day: key(12), score: nil, note: "", now: d(13))
+        try checkInCompletedLesson(db, day: key(11), score: nil, note: "", now: d(13))
         let december = try db.checkinSummary(now: d(13))
         XCTAssertEqual(december.makeupDays, [key(10), key(9)])
         XCTAssertEqual(december.days[key(12)]?.status, .makeup)
@@ -165,7 +165,7 @@ final class V522CheckinTests: XCTestCase {
     func testMakeupPreservesExistingDailyReview() throws {
         let db = try AppDatabase(DatabaseQueue())
         try db.saveSelfScore(.four, note: "已写的日评", now: d(-1))
-        try db.makeUpCheckin(day: key(-1), score: nil, note: " ", now: d(0))
+        try checkInCompletedLesson(db, day: key(-1), score: nil, note: " ", now: d(0))
         let score = try db.dailyScore(day: key(-1), now: d(0))
         XCTAssertEqual(score.selfScore, .four)
         XCTAssertEqual(score.note, "已写的日评")

@@ -36,7 +36,7 @@ final class V635MakeupTests: XCTestCase {
         XCTAssertEqual(s.makeupStreak[key(-1)], 26)
         XCTAssertEqual(MakeupCard.defaultDay(s), key(-1))
         // 补签后真的接上
-        try db.makeUpCheckin(day: key(-1), score: .three, note: "", now: d(0, hour: 1))
+        try checkInCompletedLesson(db, day: key(-1), score: .three, note: "", now: d(0, hour: 1))
         let after = try db.checkinSummary(now: d(0, hour: 1))
         XCTAssertEqual(after.current, 26)
         XCTAssertTrue(after.makeupDays.isEmpty)
@@ -57,19 +57,19 @@ final class V635MakeupTests: XCTestCase {
         XCTAssertEqual(s.makeupStreak[key(-2)], 0)
         XCTAssertEqual(MakeupCard.defaultDay(s), key(-1))
         // 两天都补上：连续 10 天（-10 … -1）
-        try db.makeUpCheckin(day: key(-1), score: .three, note: "", now: d(0, hour: 1))
+        try checkInCompletedLesson(db, day: key(-1), score: .three, note: "", now: d(0, hour: 1))
         let mid = try db.checkinSummary(now: d(0, hour: 1))
         XCTAssertEqual(mid.makeupStreak[key(-2)], 10)
         XCTAssertEqual(MakeupCard.defaultDay(mid), key(-2))
-        try db.makeUpCheckin(day: key(-2), score: .three, note: "", now: d(0, hour: 1))
+        try checkInCompletedLesson(db, day: key(-2), score: .three, note: "", now: d(0, hour: 1))
         XCTAssertEqual(try db.checkinSummary(now: d(0, hour: 1)).current, 10)
     }
 
     func testThreeMissedDatesRemainAvailableAfterTwoEarlierMakeups() throws {
         let db = try AppDatabase(DatabaseQueue())
         try mark(db, [11, 12]) // 11 月 29 日及 30 日。
-        try db.makeUpCheckin(day: key(13), score: nil, note: "", now: d(15))
-        try db.makeUpCheckin(day: key(15), score: nil, note: "", now: d(16))
+        try checkInCompletedLesson(db, day: key(13), score: nil, note: "", now: d(15))
+        try checkInCompletedLesson(db, day: key(15), score: nil, note: "", now: d(16))
 
         let now = d(18) // 12 月 6 日。
         let dates = [key(17), key(16), key(14)] // 12 月 5 日、4 日、2 日。
@@ -77,7 +77,7 @@ final class V635MakeupTests: XCTestCase {
             let summary = try db.checkinSummary(now: now)
             XCTAssertEqual(summary.makeupDays, Array(dates.dropFirst(index)))
             XCTAssertEqual(MakeupCard.defaultDay(summary), day)
-            try db.makeUpCheckin(day: day, score: nil, note: "", now: now)
+            try checkInCompletedLesson(db, day: day, score: nil, note: "", now: now)
         }
 
         let after = try db.checkinSummary(now: now)
@@ -88,44 +88,45 @@ final class V635MakeupTests: XCTestCase {
         }
     }
 
-    func testLastMakeupOpensTodayExamAtSavedProgress() throws {
+    func testDatedMakeupRequiresAnswersAndResumesWithoutChangingToday() throws {
         let db = try AppDatabase(DatabaseQueue())
-        let now = Date()
-        let today = ReviewSessionRecord.dayString(now)
-        let yesterday = AppDatabase.revisitDay(now, plus: -1)
-        let previous = AppDatabase.revisitDay(now, plus: -2)
-        let firstDay = AppDatabase.revisitDay(now, plus: -3)
-        try db.writer.write { conn in
-            try conn.execute(
-                sql: "INSERT INTO daily_checkin(day, status, createdAt, updatedAt) VALUES (?, 'checked', ?, ?)",
-                arguments: [firstDay, now, now])
-        }
-        let answered = try XCTUnwrap(db.save(Highlight(text: "已答的一条")).id)
-        let next = try XCTUnwrap(db.save(Highlight(text: "还没答的一条")).id)
-        let key = ReviewSessionRecord.key(theme: nil)
-        let defaults = UserDefaults.standard
-        let oldSession = defaults.object(forKey: key)
-        let oldBudget = defaults.object(forKey: ExamSettings.minutesKey)
-        defer {
-            defaults.set(oldSession, forKey: key)
-            defaults.set(oldBudget, forKey: ExamSettings.minutesKey)
-        }
-        defaults.removeObject(forKey: ExamSettings.minutesKey)
-        ReviewSessionRecord(day: today, regularIds: [answered, next], masteryIds: [], position: 1).save(key: key)
-        let store = LibraryStore(db: db)
+        let day = key(-1)
+        try mark(db, [-2])
+        let old = try XCTUnwrap(db.save(Highlight(text: "这一天已有的摘录", createdAt: d(-3))).id)
+        let other = try XCTUnwrap(db.save(Highlight(text: "这一天已有的第二条", createdAt: d(-3))).id)
+        _ = try db.save(Highlight(text: "今天才录入的摘录", createdAt: d(0)))
+        let original = ReviewSessionRecord(day: day, regularIds: [old, other], masteryIds: [], position: 0)
 
-        XCTAssertNotNil(store.makeUpCheckin(day: today, score: nil, note: ""))
-        XCTAssertFalse(store.examResumeRequested)
-        XCTAssertNil(store.makeUpCheckin(day: yesterday, score: nil, note: ""))
-        XCTAssertEqual(store.selection, .home)
-        XCTAssertFalse(store.examResumeRequested)
+        XCTAssertThrowsError(try db.makeUpCheckin(day: day, score: nil, note: "", now: d(0)))
+        let initial = try db.prepareMakeupLesson(day: day, review: original, now: d(0))
+        XCTAssertEqual(initial.questions.map(\.id), [old, other])
+        XCTAssertThrowsError(try db.answerMakeupLesson(day: day, question: initial.questions[1], result: .remembered, now: d(0)))
 
-        XCTAssertNil(store.makeUpCheckin(day: previous, score: nil, note: ""))
-        XCTAssertEqual(store.selection, .dailyCheck)
-        XCTAssertTrue(store.examResumeRequested)
-        XCTAssertEqual(store.examPaper(now: now).highlights.compactMap(\.id), [next])
-        XCTAssertEqual(ReviewSessionRecord.load(key: key)?.position, 1)
-        XCTAssertFalse(store.checkin.todayChecked)
+        let first = try XCTUnwrap(initial.next)
+        _ = try db.answerMakeupLesson(day: day, question: first, result: .remembered, now: d(0))
+        XCTAssertThrowsError(try db.makeUpCheckin(day: day, score: nil, note: "", now: d(0)))
+        XCTAssertTrue(try db.checkinSummary(now: d(0)).makeupDays.contains(day))
+        let resumed = try db.prepareMakeupLesson(day: day, now: d(0))
+        XCTAssertEqual(resumed.answers, [.remembered])
+
+        let second = try XCTUnwrap(resumed.next)
+        XCTAssertEqual(second.id, other)
+        let finished = try db.answerMakeupLesson(day: day, question: second, result: .partly, now: d(0))
+        XCTAssertTrue(finished.isComplete)
+        XCTAssertNil(try db.checkinSummary(now: d(0)).days[day])
+        try db.makeUpCheckin(day: day, score: nil, note: "", now: d(0))
+        let summary = try db.checkinSummary(now: d(0))
+        XCTAssertEqual(summary.days[day]?.status, .makeup)
+        XCTAssertEqual(summary.days[day]?.done, 2)
+        XCTAssertFalse(summary.todayChecked)
+        XCTAssertEqual(try db.examTally(now: d(0)).total, 0)
+    }
+
+    func testEmptyDatedLessonCannotBeCheckedIn() throws {
+        let db = try AppDatabase(DatabaseQueue())
+        try mark(db, [-2])
+        XCTAssertThrowsError(try db.prepareMakeupLesson(day: key(-1), now: d(0)))
+        XCTAssertThrowsError(try db.makeUpCheckin(day: key(-1), score: nil, note: "", now: d(0)))
     }
 
     /// 从没打过卡也能补：补后连续 1 天
@@ -150,4 +151,17 @@ final class V635MakeupTests: XCTestCase {
         XCTAssertEqual(AppDatabase.currentStreak(checked: checked, todayChecked: true, now: d(0), rest: { _ in false }), 2)
         XCTAssertEqual(AppDatabase.currentStreak(checked: [], todayChecked: false, now: d(0), rest: { _ in false }), 0)
     }
+}
+
+
+// 旧打卡回归用例预置已完成的当日日课，补做进度用例通过实际作答验证。
+func checkInCompletedLesson(_ db: AppDatabase, day: String, score: SelfScore?, note: String, now: Date) throws {
+    let plan = try JSONEncoder().encode(DailyCheckPlan(lessonDone: true))
+    try db.writer.write { conn in
+        try conn.execute(sql: """
+            INSERT INTO daily_checkin(day, plan, createdAt, updatedAt) VALUES (?, ?, ?, ?)
+            ON CONFLICT(day) DO UPDATE SET plan = excluded.plan
+            """, arguments: [day, String(decoding: plan, as: UTF8.self), now, now])
+    }
+    try db.makeUpCheckin(day: day, score: score, note: note, now: now)
 }
