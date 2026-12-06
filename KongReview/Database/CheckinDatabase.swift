@@ -70,6 +70,8 @@ struct CheckinSummary: Equatable, Sendable {
     /// 仍在补签期限内的漏签日（新的在前），次数用完时也显示这些日期。
     var missedDays: [String] = []
     var makeupLeft = 0
+    /// 候选日期可以多于剩余次数。界面提示用实际最多可补的天数。
+    var makeupAvailableCount: Int { min(makeupLeft, missedDays.count) }
     var makeupDays: [String] { makeupLeft > 0 ? missedDays : [] }
     /// 6.3.5：补签这一天后，连续打卡会是几天（按可以补签的日子各算一次）
     var makeupStreak: [String: Int] = [:]

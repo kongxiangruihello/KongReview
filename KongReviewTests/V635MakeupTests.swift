@@ -60,8 +60,28 @@ final class V635MakeupTests: XCTestCase {
         try db.makeUpCheckin(day: key(-1), score: .three, note: "", now: d(0, hour: 1))
         let mid = try db.checkinSummary(now: d(0, hour: 1))
         XCTAssertEqual(mid.makeupStreak[key(-2)], 10)
+        XCTAssertEqual(mid.makeupAvailableCount, 1)
+        XCTAssertEqual(MakeupCard.defaultDay(mid), key(-2))
         try db.makeUpCheckin(day: key(-2), score: .three, note: "", now: d(0, hour: 1))
         XCTAssertEqual(try db.checkinSummary(now: d(0, hour: 1)).current, 10)
+    }
+
+    func testAvailableMakeupCountRespectsQuotaWhileKeepingDateChoices() throws {
+        let db = try AppDatabase(DatabaseQueue())
+        try mark(db, [-8])
+        try db.makeUpCheckin(day: key(-4), score: nil, note: "", now: d(-3))
+
+        let before = try db.checkinSummary(now: d(0))
+        XCTAssertGreaterThan(before.missedDays.count, 1)
+        XCTAssertEqual(before.makeupAvailableCount, 1)
+        XCTAssertTrue(before.makeupDays.contains(key(-2)), "仍可从多个日期中任选一天")
+
+        try db.makeUpCheckin(day: key(-2), score: nil, note: "", now: d(0))
+        let after = try db.checkinSummary(now: d(0))
+        XCTAssertEqual(after.makeupAvailableCount, 0)
+        XCTAssertTrue(after.missedDays.contains(key(-1)))
+        XCTAssertNil(MakeupCard.defaultDay(after))
+        XCTAssertThrowsError(try db.makeUpCheckin(day: key(-1), score: nil, note: "", now: d(0)))
     }
 
     /// 从没打过卡也能补：补后连续 1 天
