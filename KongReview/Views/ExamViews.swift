@@ -238,7 +238,7 @@ struct ExamView: View {
                         .keyboardShortcut("e", modifiers: .command)
                         .help("编辑记忆卡，保存后回到日课（⌘E）")
                 case .highlight(let h, _):
-                    Button { store.edit(h) } label: { Label("编辑这条摘录", systemImage: "square.and.pencil") }
+                    Button { store.edit(h) } label: { Label("编辑", systemImage: "square.and.pencil") }
                         .buttonStyle(.link).font(.system(size: 12)).handCursor()
                         .keyboardShortcut("e", modifiers: .command)
                         .help("打开摘录的编辑窗口（与摘录列表里的编辑相同），改完回到日课（⌘E）")
