@@ -887,10 +887,8 @@ extension Card {
 
 struct CardEditorView: View {
     @Environment(LibraryStore.self) private var store
-    @State private var comparison: Card?
     @State private var duplicateComparison: Card?
     @State private var duplicateAppendReview = false
-    @State private var showsHistory = false
     @State private var checkingDuplicate = false
     @State private var learningPreview: CardEditorPreviewSnapshot?
     @State private var showsSavePreset = false
@@ -1038,14 +1036,6 @@ struct CardEditorView: View {
                     }
                 }
                 Spacer()
-                if let id = draft?.card.id {
-                    Button("修改对照") {
-                        afterFlushing {
-                            do { comparison = try store.db.card(id:id) } catch { store.cardEditor?.error = error.localizedDescription }
-                        }
-                    }
-                    Button("修改历史") { showsHistory = true }
-                }
                 Button("取消", role: .cancel) { cancel() }
                     .keyboardShortcut(.cancelAction)
                 if draft?.isNew == true {
@@ -1066,15 +1056,11 @@ struct CardEditorView: View {
         .disabled(store.cardWorkflow.actionBusy || store.fullBackupBusy)
         .id(store.cardEditor?.id)
         .task(id:store.cardEditor?.card) { await checkDuplicate() }
-        .sheet(item:$comparison) { original in
-            if let current = store.cardEditor?.card { CardComparisonView(incoming:current,existing:original) }
-        }
         .sheet(item:$duplicateComparison) { original in
             if let current = store.cardEditor {
                 CardComparisonView(incoming:current.card,existing:original,draftID:current.id,appendReview:duplicateAppendReview)
             }
         }
-        .sheet(isPresented:$showsHistory) { if let id = store.cardEditor?.card.id { CardHistoryView(cardID:id) } }
         .sheet(item:$learningPreview) { CardEditorPreviewView(snapshot:$0) }
         .modifier(CardEntryPresetPresentation(insideEditor:true))
         .modifier(DeckEntryPresetPresentation(host:.cardEditor))

@@ -233,10 +233,10 @@ struct ExamView: View {
             if let q = current {
                 switch q {
                 case .card(let c):
-                    Button { store.editCard(c) } label: { Label("编辑这张卡", systemImage: "square.and.pencil") }
+                    Button { store.editCard(c) } label: { Label("编辑", systemImage: "square.and.pencil") }
                         .buttonStyle(.link).font(.system(size: 12)).handCursor()
                         .keyboardShortcut("e", modifiers: .command)
-                        .help("打开记忆卡的编辑窗口（与学习页的“编辑这张卡”相同），改完回到日课（⌘E）")
+                        .help("编辑记忆卡，保存后回到日课（⌘E）")
                 case .highlight(let h, _):
                     Button { store.edit(h) } label: { Label("编辑这条摘录", systemImage: "square.and.pencil") }
                         .buttonStyle(.link).font(.system(size: 12)).handCursor()
