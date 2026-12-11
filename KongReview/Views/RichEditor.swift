@@ -40,6 +40,10 @@ struct RichEditor: View {
             HStack {
                 Text(showsSource ? "HTML 源码" : "文字").font(.caption).foregroundStyle(.secondary)
                 Spacer()
+                if !showsSource, store != nil {
+                    Button { editor.coordinator?.chooseImage() } label: { Image(systemName: "photo") }
+                        .help("插入图片…").accessibilityLabel("插入图片")
+                }
                 Button { editor.showsFind.toggle() } label: { Image(systemName:"magnifyingglass") }.help("查找与替换当前字段 ⌘F").accessibilityLabel("查找与替换当前字段").accessibilityIdentifier("editor-find-"+slot)
                 Button { editor.openOutline() } label: { Image(systemName:"list.bullet.indent") }.help("正文目录与快速定位").accessibilityLabel("正文目录与快速定位")
                 Menu {
@@ -90,6 +94,9 @@ struct RichEditor: View {
                     .frame(height:autoHeight ? max(contentMinimum,WebHeights.shared.values["visual-" + slot] ?? contentMinimum) : nil)
             }
         }
+        .alert("无法插入图片", isPresented: Binding(get: { editor.imageError != nil }, set: { if !$0 { editor.imageError = nil } })) {
+            Button("好") { editor.imageError = nil }
+        } message: { Text(editor.imageError ?? "") }
         .onChange(of:editor.mediaPulse) { _,_ in openTools(.resources,editor:editor) }
         .onChange(of:editor.attributionPulse) { _,_ in DispatchQueue.main.asyncAfter(deadline:.now()+0.2) { onAttribution?() } }
         .onChange(of:editor.showsFind) { _, visible in if !visible { editor.clearFind() } }
@@ -166,6 +173,7 @@ extension View { func richEditorFrame() -> some View { modifier(RichEditorFrame(
 @MainActor @Observable final class RichEditorHandle {
     var selectedResourceOccurrence = 0
     var selectedResourceValue = ""
+    var imageError: String?
     var mediaPulse = 0
     var attributionPulse = 0
     var pasteProposal: EditorPasteProposal?

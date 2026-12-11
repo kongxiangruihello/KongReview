@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import WebKit
+import GRDB
 import XCTest
 import KongReviewCore
 @testable import KongReview
@@ -14,6 +15,44 @@ final class EditorWebViewTests: XCTestCase {
             throw XCTSkip("WebKit 编辑器回归需要已登录的 macOS 图形会话。")
         }
         _ = NSApplication.shared
+    }
+
+    func testLocalImageLoadsInEmptyEditorAndAfterReload() async throws {
+        try requireDesktopSession()
+        let db = try AppDatabase(DatabaseQueue())
+        let store = LibraryStore(db: db)
+        defer { withExtendedLifetime(store) {} }
+        let image = try EditorMediaFile.pastedImage("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1xoAAAAASUVORK5CYII=")
+        try await db.saveEditorMedia(image)
+        let ready = expectation(description: "图片编辑器就绪")
+        let config = WKWebViewConfiguration()
+        let recorder = EditorMessageRecorder(ready: ready)
+        config.userContentController.add(recorder, name: "krEditor")
+        config.userContentController.addUserScript(WKUserScript(source: EditorIntakeScript.source, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        LocalSchemeHandler.register(on: config, store: store)
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 560, height: 240), configuration: config)
+        defer { web.stopLoading(); config.userContentController.removeScriptMessageHandler(forName: "krEditor") }
+        web.loadHTMLString(EditorPage.page(text: "", mode: .card), baseURL: nil)
+        await fulfillment(of: [ready], timeout: 10)
+        let src = "kr-media://media/" + image.name
+        let inserted = try await web.evaluateJavaScript("krFocus();krFinishImage(krBeginImage(), '\(src)')") as? Bool
+        XCTAssertEqual(inserted, true)
+        let saved = try await web.evaluateJavaScript("krFlush()") as? String
+        let value = try XCTUnwrap(saved)
+        XCTAssertTrue(value.contains(src))
+        for round in 0...1 {
+            if round == 1 {
+                let html = EditorPage.displayHTML(for: value, mode: .card).html
+                _ = try await web.evaluateJavaScript("krSetContent(\(EditorPage.jsonString(html)),true)")
+            }
+            var loaded = false
+            for _ in 0..<50 {
+                loaded = try await web.evaluateJavaScript("document.querySelector('#ed img')?.naturalWidth === 1") as? Bool == true
+                if loaded { break }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            XCTAssertTrue(loaded)
+        }
     }
 
     func testPasteChoicePreservesFormattingInEmptyFieldAndOutlineKeepsContent() async throws {

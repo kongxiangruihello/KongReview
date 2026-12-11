@@ -40,6 +40,34 @@ import KongReviewCore
         XCTAssertEqual(entries.map(\.title),["😀大标题","子标题"]); XCTAssertEqual(entries.map(\.level),[1,3])
         XCTAssertEqual((source as NSString).substring(with:entries[1].range),"子<em>标题</em>")
     }
+    func testImageOnlyFieldsSurviveSaveAndRender() async throws {
+        let db = try AppDatabase(DatabaseQueue())
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1xoAAAAASUVORK5CYII="
+        let image = try EditorMediaFile.pastedImage("data:image/png;base64," + png)
+        XCTAssertThrowsError(try EditorMediaFile.pastedImage("data:text/html;base64," + png))
+        XCTAssertThrowsError(try EditorMediaFile.pastedImage("data:image/png;base64,AAAA"))
+        try await db.saveEditorMedia(image)
+        let src = "kr-media://media/" + image.name
+        let html = "<p><img src=\"\(src)\"></p>"
+        XCTAssertTrue(HTMLSourceCodec.hasContent(html))
+        let h = try db.save(Highlight(text: html))
+        let c = try db.save(Card(deck: "图片", front: html, back: html))
+        let n = try db.createIdeaNote(title: "图片札记", body: html, now: Date())
+        let highlight = try XCTUnwrap(try db.highlight(id: XCTUnwrap(h.id)))
+        let card = try XCTUnwrap(try db.card(id: XCTUnwrap(c.id)))
+        let note = try XCTUnwrap(try db.ideaNote(id: XCTUnwrap(n.id)))
+        for field in [highlight.text, card.front, card.back, note.body] {
+            XCTAssertTrue(EditorPage.displayHTML(for: HTMLSourceCodec.editable(field), mode: .card).html.contains(src))
+            XCTAssertTrue(AnkiPackage.mediaReferences(in: field).contains(image.name))
+        }
+        for rendered in [RichWebText.bodyHTML(highlight.text), Card.renderHTML(card.front),
+                         Card.renderHTML(card.back), WikiLinks.render(RichWebText.bodyHTML(note.body)) { _ in nil }] {
+            XCTAssertTrue(rendered.contains("<img"))
+            XCTAssertTrue(rendered.contains("src=\"\(src)\""))
+        }
+        XCTAssertEqual(try db.media(named: image.name), image.data)
+    }
+
     func testMediaImportIsContentAddressedAndDoesNotOverwriteSharedMedia() async throws {
         let db = try AppDatabase(DatabaseQueue())
         let pixel = Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1xoAAAAASUVORK5CYII=")!

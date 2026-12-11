@@ -2,10 +2,8 @@ import SwiftUI
 import AppKit
 import KongReviewCore
 
-/// 6.0.5：考场门口——今天的卷子、上次成绩、打卡。原首页的学习统计、今日一句、复盘卡片由成绩册代替。
 struct HomeView: View {
     @Environment(LibraryStore.self) private var store
-    @State private var last: GradebookDay?
 
     var body: some View {
         ScrollView {
@@ -35,7 +33,7 @@ struct HomeView: View {
 
                 CheckinStatusStrip()
 
-                lastScoreCard
+                heatmapCard
             }
             .frame(maxWidth: 860)
             .padding(.horizontal, 28)
@@ -49,7 +47,6 @@ struct HomeView: View {
             store.checkDayChange()
             store.refreshDerived()
         }
-        .task(id: "\(store.today)|\(store.dailyCheckRevision)") { last = try? store.db.lastGradedDay() }
         .task {
             // 学习中的卡片会在几分钟后到期；首页停留期间同步日期与队列。
             while !Task.isCancelled {
@@ -73,48 +70,21 @@ struct HomeView: View {
         }
     }
 
-    // MARK: 上次成绩
-
-    @ViewBuilder private var lastScoreCard: some View {
+    private var heatmapCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text("上次成绩").font(.system(size: 15, weight: .semibold, design: .serif)).foregroundStyle(ReviewPalette.ink)
-                if let last {
-                    Text(GradebookFormat.day(last.day) + " " + GradebookFormat.weekday(last.day))
-                        .font(.system(size: 12)).foregroundStyle(ReviewPalette.sub)
-                }
+                Text("热力图").font(.system(size: 15, weight: .semibold, design: .serif))
+                    .foregroundStyle(ReviewPalette.ink)
                 Spacer()
-                Button("打开成绩册") { store.openGradebook() }.buttonStyle(.link).font(.system(size: 12.5)).handCursor()
+                Button("打开成绩册") { store.openGradebook() }
+                    .buttonStyle(.link).font(.system(size: 12.5)).handCursor()
             }
-            if let last {
-                HStack(alignment: .top, spacing: 10) {
-                    figure("已做 / 应做", last.due > 0 || last.done > 0 ? "\(last.done) / \(last.due)" : "—")
-                    figure("完成度", GradebookFormat.percent(last.score.completion))
-                    figure("掌握度", GradebookFormat.percent(last.score.mastery.ratio))
-                    figure("总分", last.score.total.map(String.init) ?? "—")
-                    figure("打卡", last.checkin == nil ? "没打" : last.checkin == .makeup ? "补签" : "已打")
-                }
-                if !last.score.note.isEmpty {
-                    Text("“\(last.score.note)”").font(.system(size: 13, design: .serif)).foregroundStyle(ReviewPalette.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else {
-                Text("最近 30 天还没有成绩。答完今天的日课、写一句日评，这里就会出现。")
-                    .font(.system(size: 13)).foregroundStyle(ReviewPalette.sub)
-            }
+            CheckinHeatmap(summary: store.checkin)
         }
         .padding(.horizontal, 22).padding(.vertical, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(ReviewPalette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(ReviewPalette.hair))
-    }
-
-    private func figure(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.system(size: 11.5)).foregroundStyle(ReviewPalette.sub)
-            Text(value).font(.system(size: 18, weight: .semibold).monospacedDigit()).foregroundStyle(ReviewPalette.ink)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

@@ -25,9 +25,43 @@ enum EditorIntakeScript {
           if(n.tagName==='AUDIO'||n.tagName==='VIDEO')n.setAttribute('controls','');
         });return box.innerHTML;
       }
+      // Preserve the original range while the native media store validates and saves the bytes.
+      var imageTicket=0, imageRange=null, imageBaseline='';
+      window.krBeginImage=function(){
+        if(!ed.isContentEditable)return 0;
+        var sel=getSelection();
+        if(sel.rangeCount && ed.contains(sel.getRangeAt(0).commonAncestorContainer)){
+          imageRange=sel.getRangeAt(0).cloneRange();
+        }else{
+          imageRange=document.createRange();imageRange.selectNodeContents(ed);imageRange.collapse(false);
+        }
+        imageBaseline=ed.innerHTML;
+        return ++imageTicket;
+      };
+      window.krFinishImage=function(ticket,src){
+        if(ticket!==imageTicket || !imageRange || !ed.isContentEditable || ed.innerHTML!==imageBaseline ||
+           !ed.contains(imageRange.commonAncestorContainer) || !/^kr-media:\/\/media\/editor-[a-f0-9]{64}\.(png|jpe?g|gif|webp)$/.test(src))return false;
+        var range=imageRange;imageRange=null;imageBaseline='';
+        ed.focus();var sel=getSelection();sel.removeAllRanges();sel.addRange(range);
+        var img=document.createElement('img');img.src=src;
+        krPreserveHTML();
+        if(!document.execCommand('insertHTML',false,img.outerHTML))return false;
+        ed.dispatchEvent(new Event('input',{bubbles:true}));krFlush();return true;
+      };
       ed.addEventListener('paste',function(e){
         var dt=e.clipboardData,html=dt?dt.getData('text/html'):'';
         if(!ed.isContentEditable)return;
+        var files=dt && dt.files;
+        if(files && files.length===1 && /^image\/(png|jpeg|gif|webp)$/i.test(files[0].type) &&
+           (!html || (!dt.getData('text/plain').trim() && /<img\b/i.test(html)))){
+          e.preventDefault();e.stopImmediatePropagation();
+          var ticket=krBeginImage(), file=files[0], reader=new FileReader();
+          function send(data){window.webkit.messageHandlers.krEditor.postMessage({type:'local-image',ticket:ticket,data:data});}
+          reader.onload=function(){send(reader.result);};
+          reader.onerror=function(){send('');};
+          if(file.size>32*1024*1024)send('');else reader.readAsDataURL(file);
+          return;
+        }
         if(!html){setTimeout(function(){krFlush();window.webkit.messageHandlers.krEditor.postMessage({type:'paste-attribution'});},80);return;}
         e.preventDefault();e.stopImmediatePropagation();
         var sel=getSelection();if(!sel.rangeCount||!ed.contains(sel.getRangeAt(0).commonAncestorContainer))return;

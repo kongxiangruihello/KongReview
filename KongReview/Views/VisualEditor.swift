@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import UniformTypeIdentifiers
 import KongReviewCore
 
 final class EditorWebView: WKWebView {
@@ -135,9 +136,44 @@ struct VisualEditorRep: NSViewRepresentable {
             return .cancel
         }
 
+        func chooseImage() {
+            guard ready, let web = webView, let window = web.window else { return }
+            web.evaluateJavaScript("krBeginImage()") { [weak self] result, _ in
+                guard let self, let ticket = result as? Int, ticket > 0 else { return }
+                let panel = NSOpenPanel()
+                panel.allowedContentTypes = [.png, .jpeg, .gif, .webP]
+                panel.allowsMultipleSelection = false
+                panel.prompt = "插入"
+                panel.beginSheetModal(for: window) { [weak self] response in
+                    guard response == .OK, let url = panel.url else { return }
+                    self?.insertImage(ticket: ticket) { try EditorMediaFile.read(url, for: "图片") }
+                }
+            }
+        }
+
+        private func insertImage(ticket: Int, read: @escaping @Sendable () throws -> EditorMediaFile) {
+            guard ready, let p = parent, let store = p.store, let web = webView else { return }
+            Task { @MainActor [weak self] in
+                do {
+                    let image = try await Task.detached(priority: .userInitiated, operation: read).value
+                    try await store.db.saveEditorMedia(image)
+                    guard let current = self?.parent, current.slot == p.slot, self?.webView === web else { return }
+                    let source = EditorPage.jsonString("kr-media://media/" + image.name)
+                    let ok = try await web.evaluateJavaScript("krFinishImage(\(ticket),\(source))")
+                    if ok as? Bool != true { current.handle?.imageError = "正文或光标位置已变化，请重新插入图片。" }
+                } catch {
+                    self?.parent?.handle?.imageError = error.localizedDescription
+                }
+            }
+        }
+
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let body = message.body as? [String: Any], let type = body["type"] as? String, let p = parent else { return }
             switch type {
+            case "local-image":
+                guard message.frameInfo.isMainFrame, let ticket = body["ticket"] as? Int, ticket > 0,
+                      let data = body["data"] as? String else { return }
+                insertImage(ticket: ticket) { try EditorMediaFile.pastedImage(data) }
             case "media-picked":
                 p.handle?.selectedResourceValue = body["value"] as? String ?? ""
                 p.handle?.selectedResourceOccurrence = body["occurrence"] as? Int ?? 0

@@ -27,6 +27,17 @@ struct EditorMediaFile: Sendable {
         let hash = SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined()
         return .init(data:data,name:"editor-"+hash+"."+ext.lowercased(),mime:mime,image:image)
     }
+    static func pastedImage(_ url: String) throws -> Self {
+        let parts = url.split(separator: ",", maxSplits: 1)
+        let extensions = ["data:image/png;base64":"png", "data:image/jpeg;base64":"jpg",
+                          "data:image/gif;base64":"gif", "data:image/webp;base64":"webp"]
+        guard parts.count == 2, let ext = extensions[String(parts[0]).lowercased()],
+              parts[1].utf8.count <= 44_739_244, let data = Data(base64Encoded: String(parts[1])) else {
+            throw MediaError.invalidFile
+        }
+        return try make(data: data, extension: ext, for: "图片")
+    }
+
     var previewHTML: String {
         let src = "data:"+mime+";base64,"+data.base64EncodedString()
         return image ? "<img src=\""+src+"\">" : "<"+(mime.hasPrefix("video/") ? "video" : "audio")+" controls src=\""+src+"\"></"+(mime.hasPrefix("video/") ? "video" : "audio")+">"

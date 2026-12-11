@@ -254,7 +254,7 @@ public enum EditorPage {
       function okURL(u) { return /^(https?:|mailto:)/i.test(u || ''); }
       function okImage(img) {
         var s = img.getAttribute('data-kr-src') || img.getAttribute('src') || '';
-        return /^(https?:|kr-media:|kr-img:)/i.test(s) || (!!img.getAttribute('data-kr-src'));
+        return /^(https?:|kr-media:|kr-img:|data:image\/(?:png|jpeg|gif|webp);base64,)/i.test(s) || (!!img.getAttribute('data-kr-src'));
       }
 
       function cleanNode(n) {
