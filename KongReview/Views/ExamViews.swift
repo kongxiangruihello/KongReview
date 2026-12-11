@@ -8,6 +8,7 @@ import KongReviewCore
 
 struct ExamView: View {
     @Environment(LibraryStore.self) private var store
+    @State private var makeupLesson: MakeupLessonRequest?
     @State private var paper = ExamPaperState()
     @State private var current: ExamQuestion?
     /// 6.0.7：这一道是卷尾再考
@@ -43,7 +44,7 @@ struct ExamView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header(state)
-                MakeupCard()   // 6.3.5
+                MakeupCard(lesson: $makeupLesson)   // 6.3.5
                 CheckinStatusStrip()
                 StreakBreakPrompt()
                 Group {

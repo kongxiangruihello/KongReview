@@ -56,9 +56,16 @@ final class V635MakeupTests: XCTestCase {
         XCTAssertEqual(s.makeupStreak[key(-1)], 1)
         XCTAssertEqual(s.makeupStreak[key(-2)], 0)
         XCTAssertEqual(MakeupCard.defaultDay(s), key(-1))
+        // 点击前天必须打开前天，不能回退到默认的昨天。
+        XCTAssertEqual(CheckinHeatmap.makeupRequest(for: key(-2), in: s)?.day, key(-2))
+        XCTAssertNil(CheckinHeatmap.makeupRequest(for: key(0), in: s))
+        XCTAssertNil(CheckinHeatmap.makeupRequest(for: key(-3), in: s))
+        XCTAssertNil(CheckinHeatmap.makeupRequest(for: key(-11), in: s))
         // 两天都补上：连续 10 天（-10 … -1）
         try checkInCompletedLesson(db, day: key(-1), score: .three, note: "", now: d(0, hour: 1))
         let mid = try db.checkinSummary(now: d(0, hour: 1))
+        XCTAssertNil(CheckinHeatmap.makeupRequest(for: key(-1), in: mid))
+        XCTAssertEqual(CheckinHeatmap.makeupRequest(for: key(-2), in: mid)?.day, key(-2))
         XCTAssertEqual(mid.makeupStreak[key(-2)], 10)
         XCTAssertEqual(MakeupCard.defaultDay(mid), key(-2))
         try checkInCompletedLesson(db, day: key(-2), score: .three, note: "", now: d(0, hour: 1))

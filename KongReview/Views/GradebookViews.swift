@@ -8,13 +8,14 @@ import KongReviewCore
 
 struct GradebookView: View {
     @Environment(LibraryStore.self) private var store
+    @State private var makeupLesson: MakeupLessonRequest?
     @State private var month = Date()
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 header
-                MakeupCard()   // 6.3.5
+                MakeupCard(lesson: $makeupLesson)   // 6.3.5
                 CheckinStatusStrip()
                 StreakBreakPrompt()
                 GradebookReportSection()
@@ -30,7 +31,7 @@ struct GradebookView: View {
                         DeckStudySection()
                     }
                 }
-                CheckinSection()
+                CheckinSection(lesson: $makeupLesson)
             }
             .padding(.horizontal, 40).padding(.top, 28).padding(.bottom, 40)
             .frame(maxWidth: 900).frame(maxWidth: .infinity)

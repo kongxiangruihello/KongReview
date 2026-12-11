@@ -80,7 +80,7 @@ struct MakeupCard: View {
     @Environment(LibraryStore.self) private var store
     @State private var picked: String?
     @State private var justDone: (day: String, streak: Int)?
-    @State private var lesson: MakeupLessonRequest?
+    @Binding var lesson: MakeupLessonRequest?
     @State private var returnToToday = false
 
     var body: some View {
@@ -116,6 +116,9 @@ struct MakeupCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(ReviewPalette.pendingSoft.opacity(0.55), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(ReviewPalette.pending.opacity(0.55)))
+            .onChange(of: lesson?.day) { _, day in
+                if let day { picked = day }
+            }
             .sheet(item: $lesson, onDismiss: {
                 guard returnToToday else { return }
                 returnToToday = false
@@ -181,6 +184,7 @@ struct MakeupCard: View {
 
 /// 成绩册下方：一年打卡热力图、休息日
 struct CheckinSection: View {
+    @Binding var lesson: MakeupLessonRequest?
     @Environment(LibraryStore.self) private var store
     var body: some View {
         let c = store.checkin
@@ -191,7 +195,7 @@ struct CheckinSection: View {
                     .font(.system(size: 12).monospacedDigit()).foregroundStyle(ReviewPalette.sub)
                 Spacer()
             }
-            CheckinHeatmap(summary: c)
+            CheckinHeatmap(summary: c, lesson: $lesson)
             restDayRow(c)
         }
         .padding(20)
@@ -220,6 +224,7 @@ struct CheckinSection: View {
 /// 一年打卡热力图：深浅按自评分；旧记录为中性色，补签为空心格，休息日浅灰；悬停看当天的完成、掌握、自评与一句话
 struct CheckinHeatmap: View {
     let summary: CheckinSummary
+    @Binding var lesson: MakeupLessonRequest?
     static let cell: CGFloat = 11
     static let gap: CGFloat = 3
     @State private var restDays: [RestDayChange] = []
@@ -247,7 +252,7 @@ struct CheckinHeatmap: View {
                     RoundedRectangle(cornerRadius: 2.5).fill(ReviewPalette.hair)
                         .overlay(RoundedRectangle(cornerRadius: 2.5).stroke(ReviewPalette.pending, style: StrokeStyle(lineWidth: 1.4, dash: [2, 1.5])))
                         .frame(width: Self.cell, height: Self.cell).padding(.leading, 8)
-                    Text("可补签").foregroundStyle(ReviewPalette.pending)
+                    Text("可补签（点击日期）").foregroundStyle(ReviewPalette.pending)
                 }
             }
             .font(.system(size: 11))
@@ -301,16 +306,32 @@ struct CheckinHeatmap: View {
             let rest = day == nil && AppDatabase.isRestDay(key, changes: restDays)
             let isToday = key == summary.today
             let canMakeUp = summary.makeupDays.contains(key)
-            RoundedRectangle(cornerRadius: 2.5)
+            let tile = RoundedRectangle(cornerRadius: 2.5)
                 .fill(fill(day, rest: rest))
                 .overlay(RoundedRectangle(cornerRadius: 2.5).stroke(day?.status == .makeup ? ReviewPalette.done : (isToday ? ReviewPalette.ink.opacity(0.5) : .clear), lineWidth: 1.2))
                 // 6.3.5：可以补签的日子：红色虚线框
                 .overlay(RoundedRectangle(cornerRadius: 2.5).stroke(canMakeUp ? ReviewPalette.pending : .clear, style: StrokeStyle(lineWidth: 1.4, dash: [2, 1.5])))
                 .frame(width: Self.cell, height: Self.cell)
-                .help(canMakeUp ? MakeupCard.dateLabel(key) + "：可以补签（补后连续 \(summary.makeupStreak[key] ?? 0) 天），在本页上方补签" : Self.tooltip(key, day: day, rest: rest))
+            if canMakeUp {
+                Button {
+                    lesson = Self.makeupRequest(for: key, in: store.checkin)
+                } label: {
+                    tile.contentShape(Rectangle().inset(by: -Self.gap / 2))
+                }
+                .buttonStyle(.plain).handCursor()
+                .accessibilityLabel("补签 \(MakeupCard.dateLabel(key))")
+                .help(MakeupCard.dateLabel(key) + "：点击补做当日日课并补签（补后连续 \(summary.makeupStreak[key] ?? 0) 天）")
+            } else {
+                tile.help(Self.tooltip(key, day: day, rest: rest))
+            }
         } else {
             Color.clear.frame(width: Self.cell, height: Self.cell)
         }
+    }
+
+    static func makeupRequest(for key: String, in summary: CheckinSummary) -> MakeupLessonRequest? {
+        guard summary.makeupDays.contains(key) else { return nil }
+        return MakeupLessonRequest(day: key)
     }
 
     private func fill(_ day: CheckinDay?, rest: Bool) -> Color {
