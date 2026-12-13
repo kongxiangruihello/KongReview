@@ -100,6 +100,13 @@ extension AppDatabase {
     static func resolveIdeaNoteID(_ db: Database, title: String, excluding: Int64? = nil) throws -> Int64? {
         let key = WikiLinks.key(title)
         guard !key.isEmpty else { return nil }
+        if try db.tableExists("kr_titles") {
+            return try Int64.fetchOne(db, sql:"""
+                SELECT n.id FROM kr_titles t JOIN idea_note n ON n.id=t.id
+                WHERE t.titleKey=? AND n.deletedAt IS NULL AND n.id IS NOT ?
+                ORDER BY n.updatedAt DESC,n.id DESC LIMIT 1
+                """,arguments:[key,excluding])
+        }
         return try Row.fetchAll(db, sql: "SELECT id, title FROM idea_note WHERE deletedAt IS NULL ORDER BY updatedAt DESC, id DESC")
             .first { (row: Row) -> Bool in
                 let id: Int64 = row["id"]
@@ -147,7 +154,7 @@ extension AppDatabase {
         }
         try recordSourcesCited(db, highlightIDs: highlightIDs, now: now)
         try logWriting(db, noteId: id, added: WritingCount.count(html: body), removed: 0, now: now)
-        try rebuildAllIdeaNoteLinks(db)
+        try refreshLinks(db, id:id, titles:[clean])
         return note
     }
 
@@ -174,8 +181,7 @@ extension AppDatabase {
                 }
             }
             try Self.logWriting(db, noteId: id, added: d.added, removed: d.removed, now: now)
-            try Self.rebuildAllIdeaNoteLinks(db)
-            try Self.rebuildIdeaNoteLinks(db, noteId: id, body: body)
+            try Self.refreshLinks(db, id:id, titles:[oldTitle,clean])
             return note
         }
     }
@@ -183,12 +189,18 @@ extension AppDatabase {
     /// 删除进入“已删除”；彻底删除去掉引用、链接与项目关联
     func setIdeaNoteDeleted(_ id: Int64, deleted: Bool, now: Date = Date()) throws {
         try writer.write { db in
+            let title = try IdeaNote.fetchOne(db,key:id)?.title ?? ""
             try db.execute(sql: "UPDATE idea_note SET deletedAt = ? WHERE id = ?", arguments: [deleted ? now : nil, id])
+            try Self.refreshLinks(db,id:id,titles:[title])
         }
     }
 
     func purgeIdeaNote(_ id: Int64) throws {
-        try writer.write { db in try db.execute(sql: "DELETE FROM idea_note WHERE id = ?", arguments: [id]) }
+        try writer.write { db in
+            let title = try IdeaNote.fetchOne(db,key:id)?.title ?? ""
+            try db.execute(sql: "DELETE FROM idea_note WHERE id = ?", arguments: [id])
+            try Self.refreshLinks(db,id:id,titles:[title])
+        }
     }
 
     /// 引用摘录：加到末尾，已引用的不重复
@@ -232,7 +244,7 @@ extension AppDatabase {
     }
 
     /// 札记列表：按最近修改；query 在题目与正文中繁简通搜
-    func ideaNoteSummaries(query: String = "", deleted: Bool = false) async throws -> [IdeaNoteSummary] {
+    func ideaNoteSummaries(query: String = "", deleted: Bool = false, limit: Int = -1, offset: Int = 0) async throws -> [IdeaNoteSummary] {
         let key = ChineseFold.fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
         return try await writer.read { db in
             try Row.fetchAll(db, sql: """
@@ -240,11 +252,12 @@ extension AppDatabase {
                        (SELECT COUNT(*) FROM idea_note_highlight x JOIN highlight h ON h.id = x.highlightId AND h.deletedAt IS NULL WHERE x.noteId = n.id) AS hc,
                        (SELECT COUNT(*) FROM idea_note_link l JOIN idea_note f ON f.id = l.fromId AND f.deletedAt IS NULL WHERE l.toId = n.id) AS bc
                 FROM idea_note n WHERE n.deletedAt IS \(deleted ? "NOT NULL" : "NULL")
-                ORDER BY n.updatedAt DESC, n.id DESC
-                """).compactMap { row -> IdeaNoteSummary? in
+                  AND (?='' OR instr(kr_fold(n.title || char(10) || kr_search_plain(n.body)), ?) > 0)
+                ORDER BY n.updatedAt DESC, n.id DESC LIMIT ? OFFSET ?
+                """, arguments:[key,key,limit,max(0,offset)]).compactMap { row -> IdeaNoteSummary? in
                     let plain = Markdown.plainText(fromHTML: row["body"] ?? "")
                     let title: String = row["title"]
-                    if !key.isEmpty, !ChineseFold.fold(title + "\n" + plain).contains(key) { return nil }
+
                     return IdeaNoteSummary(id: row["id"], title: title,
                                            preview: String(plain.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(120)),
                                            createdAt: row["createdAt"], updatedAt: row["updatedAt"], deletedAt: row["deletedAt"],

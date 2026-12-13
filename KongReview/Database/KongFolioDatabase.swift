@@ -169,10 +169,12 @@ extension AppDatabase {
             try attach(db, noteId: link.id, quoteIDs: quoteIDs, now: now)
             guard kongFolioChanged(e, since: link.modified) else { r.unchanged += 1; return }
             try noteIdeaNoteRevised(db, before: note, title: title, body: e.html, now: now)
+            let oldTitle = note.title
             note.title = title
             note.body = e.html
             note.updatedAt = now
             try note.update(db)
+            try refreshLinks(db,id:link.id,titles:[oldTitle,title])
             try kongFolioRemember(db, key: e.key, kind: "note", id: link.id, modified: e.modified, now: now)
             r.updated += 1
             return

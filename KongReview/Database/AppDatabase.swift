@@ -77,6 +77,8 @@ final class AppDatabase {
     /// kr_fold(文本)：繁体转简体、全角转半角、英文转小写（见 ChineseFold），供繁简通搜的索引使用
     /// 应用自定义的 SQL 函数（每个连接都要注册）
     static func registerFunctions(_ db: Database) {
+        db.add(function: noteKeyFunction)
+        db.add(function: mentionsFunction)
         db.add(function: foldFunction)
         db.add(function: pageFunction)
         db.add(function: globalSearchPlainFunction)
@@ -491,6 +493,7 @@ final class AppDatabase {
         m.registerMigration("v30-notes-merge") { db in
             try AppDatabase.installNotesMerge(in: db)
         }
+        m.registerMigration("v31-scale") { db in try AppDatabase.installScale(db) }
         return m
     }
 }

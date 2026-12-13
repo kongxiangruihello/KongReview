@@ -90,7 +90,7 @@ extension LibraryStore {
         if let saved = ReviewSessionRecord.load(key: key), saved.day == today { return saved }
         let dailyCount = max(0, UserDefaults.standard.object(forKey: SettingsKeys.dailyCount) as? Int ?? 10)
         let scheduler = ReviewScheduler(config: .init(dailyCount: dailyCount, masteryLimit: 0))
-        let (highlights, weights) = try db.reviewCandidates(tag: nil)
+        let (highlights, weights) = try db.examPool()
         let bias = (try? db.reviewBias(focus: learningFocus)) ?? ReviewBias()
         let byID = Dictionary(highlights.compactMap { h in h.id.map { ($0, h) } }, uniquingKeysWith: { a, _ in a })
         // 6.3.4：补考、新录、卡片屡错的摘录三类排在最前的，合计至多占每日条数的一半，其余留给平常的加权抽样
@@ -171,9 +171,8 @@ extension LibraryStore {
 
     /// 全部牌组里下一张到期的卡（各牌组与全库的每日上限照旧）
     func examNextCard(now: Date = Date(), learningOnly: Bool = false) -> Card? {
-        guard let ledger = try? db.dailyLimitLedger(now: now, limits: CardSettings.limits(now: now)) else { return nil }
-        let cards = (try? db.cards()) ?? []
-        return StudyQueue.next(from: learningOnly ? cards.filter(Self.isLearning) : cards, now: now, left: ledger.left)
+        do { return try db.nextExamCard(now: now, learningOnly: learningOnly, limits: CardSettings.limits(now: now)) }
+        catch { report(error); return nil }
     }
 
     /// 学习中（答过、还没毕业）的卡
@@ -190,7 +189,6 @@ extension LibraryStore {
             if !reviewedToday { reviewedToday = true; onReviewedToday?() }
         } catch { report(error); return }
         revisionBump()
-        refreshDerived()
     }
 
     /// 摘录：记下记得 / 大致 / 忘了；记得时可同时收藏或弃置。摘录记为“看过”，今天这一组往后推一条

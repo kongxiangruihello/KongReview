@@ -495,35 +495,47 @@ extension AppDatabase {
         var mediaRemoved: Int
     }
 
-    /// 删除没有卡片、摘录引用的媒体文件，再用 VACUUM 收回空间
-    func compact(additionalMedia: Set<String> = []) throws -> CompactReport {
-        let before = fileSize()
-        let removed: Int = try writer.write { db in
+    private static func unusedMedia(_ db: Database, additionalMedia: Set<String>) throws -> Set<String> {
             var used = additionalMedia
             // 按模型解码字段和栏目，避免 JSON 中的转义引号妨碍 HTML 引用解析。
-            for card in try Card.fetchAll(db) {
+            let cards = try Card.fetchCursor(db)
+            while let card = try cards.next() {
                 let content = [card.front, card.back] + card.fields + (card.sections ?? []).map(\.text)
                 for text in content { used.formUnion(AnkiPackage.mediaReferences(in: text)) }
             }
             // 最近删除中的摘录仍可恢复，因此也保留它们的媒体。
-            for highlight in try Highlight.fetchAll(db) {
+            let highlights = try Highlight.fetchCursor(db)
+            while let highlight = try highlights.next() {
                 for text in [highlight.text, highlight.note ?? "", highlight.translation ?? ""] {
                     used.formUnion(AnkiPackage.mediaReferences(in: text))
                 }
             }
-            for (table,columns) in [("article",["contentHTML"]),("notebook_block",["text","note"]),("note_template",["front","back","collapsed"])] {
+            for (table,columns) in [("idea_note",["body"]), ("idea_note_revision",["body"]),
+                                    ("merged_question",["detail","answer"]), ("question",["detail","answer"]),
+                                    ("merged_notebook_block",["text","note"]), ("article",["contentHTML"]),("notebook_block",["text","note"]),("note_template",["front","back","collapsed"])] {
+                guard try db.tableExists(table) else { continue }
                 let rows = try Row.fetchCursor(db,sql:"SELECT " + columns.joined(separator:",") + " FROM " + table)
                 while let row = try rows.next() { for column in columns { if let text: String = row[column] { used.formUnion(AnkiPackage.mediaReferences(in:text)) } } }
             }
             // Growth records, content history and in-database drafts also own media.
             let payloads = try Data.fetchCursor(db,sql:"SELECT payload FROM app_progress")
             while let payload = try payloads.next() { used.formUnion(try MediaReferenceInventory.references(inJSON:payload)) }
-            var n = 0
-            for name in try String.fetchAll(db, sql: "SELECT name FROM card_media") where !used.contains(name) {
-                try db.execute(sql: "DELETE FROM card_media WHERE name = ?", arguments: [name])
-                n += 1
+            return Set(try String.fetchAll(db, sql:"SELECT name FROM card_media")).subtracting(used)
+    }
+
+    func unusedMedia(additionalMedia: Set<String>) throws -> Set<String> {
+        try writer.read { try Self.unusedMedia($0, additionalMedia:additionalMedia) }
+    }
+
+    func compact(additionalMedia: Set<String> = [], approved: Set<String>? = nil) throws -> CompactReport {
+        let before = fileSize()
+        let removed: Int = try writer.write { db in
+            let candidates = try Self.unusedMedia(db, additionalMedia:additionalMedia)
+            let deleting = approved.map { candidates.intersection($0) } ?? candidates
+            for name in deleting {
+                try db.execute(sql:"DELETE FROM card_media WHERE name=?", arguments:[name])
             }
-            return n
+            return deleting.count
         }
         try writer.vacuum()
         return CompactReport(bytesBefore: before, bytesAfter: fileSize(), mediaRemoved: removed)

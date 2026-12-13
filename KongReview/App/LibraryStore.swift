@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Observation
 import KongReviewCore
 
@@ -1409,8 +1410,36 @@ final class LibraryStore {
         let db = self.db
         Task.detached(priority: .userInitiated) {
             do {
+                let preview = try db.unusedMedia(additionalMedia:draftMedia)
+                let confirmed = await MainActor.run { () -> Bool in
+                    let alert = NSAlert()
+                    alert.messageText = "整理数据库并删除 \(preview.count) 个未引用的媒体文件？"
+                    alert.informativeText = "将先备份并重新核对引用。已删除的札记及修订历史中的图片也会保留。"
+                    if !preview.isEmpty {
+                        let scroll = NSScrollView(frame:NSRect(x:0,y:0,width:400,height:180))
+                        let text = NSTextView(frame:scroll.bounds)
+                        text.isEditable = false
+                        text.string = preview.sorted().joined(separator:"\n")
+                        scroll.hasVerticalScroller = true
+                        scroll.documentView = text
+                        alert.accessoryView = scroll
+                    }
+                    alert.addButton(withTitle:"取消")
+                    alert.addButton(withTitle:"备份并整理")
+                    guard alert.runModal() == .alertSecondButtonReturn else {
+                        self.maintenanceProgress = nil
+                        return false
+                    }
+                    return true
+                }
+                guard confirmed else { return }
                 try BackupService.backupNow(db: db)
-                let r = try db.compact(additionalMedia:draftMedia)
+                let latest: Set<String> = try await MainActor.run {
+                    guard self.editorDraft == nil, self.cardEditor == nil, self.review.editorSession == nil,
+                          self.ideaNoteComposer == nil, !self.fullBackupBusy else { throw EditorMediaFile.MediaError.changed }
+                    return try self.draftPersistence?.referencedMedia() ?? []
+                }
+                let r = try db.compact(additionalMedia:latest.union(draftMedia),approved:preview)
                 await MainActor.run {
                     self.maintenanceProgress = nil
                     let f = ByteCountFormatter()

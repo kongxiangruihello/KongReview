@@ -9,11 +9,14 @@ struct IdeaNoteListView: View {
     @State private var query = ""
     @State private var showsDeleted = false
     @State private var items: [IdeaNoteSummary] = []
+    @State private var page = 0
+    @State private var more = false
+    @State private var lastKey = ""
     @State private var confirmPurge: IdeaNoteSummary?
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            LazyVStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("札记").font(.system(size: 26, weight: .semibold, design: .serif)).foregroundStyle(ReviewPalette.ink)
                     Text("一条札记写一个观点，用自己的话写，题目就是观点本身。可引用多条摘录，用 [[题目]] 链接其他札记；被引用、被链接的地方会显示反向链接。")
@@ -34,6 +37,7 @@ struct IdeaNoteListView: View {
                         .frame(maxWidth: .infinity, minHeight: 220)
                 }
                 ForEach(items) { n in row(n) }
+                if more { Button("加载更多札记") { more = false; page += 1 } }
             }
             .frame(maxWidth: 860, alignment: .leading)
             .padding(.horizontal, 28).padding(.vertical, 32)
@@ -41,10 +45,22 @@ struct IdeaNoteListView: View {
         }
         .background(ReviewPalette.page)
         .navigationTitle("札记")
-        .task(id: "\(query)|\(showsDeleted)|\(store.ideaNoteRevision)") {
+        .task(id: "\(query)|\(showsDeleted)|\(store.ideaNoteRevision)|\(page)") {
+            let key = "\(query)|\(showsDeleted)|\(store.ideaNoteRevision)"
+            if key != lastKey {
+                lastKey = key
+                items = []
+                more = false
+                if page != 0 { page = 0; return }
+            }
             try? await Task.sleep(nanoseconds: query.isEmpty ? 0 : 250_000_000)
             guard !Task.isCancelled else { return }
-            items = (try? await store.db.ideaNoteSummaries(query: query, deleted: showsDeleted)) ?? []
+            do {
+                let batch = try await store.db.ideaNoteSummaries(query:query,deleted:showsDeleted,limit:61,offset:page * 60)
+                guard !Task.isCancelled else { return }
+                items = Array(items.prefix(page * 60)) + Array(batch.prefix(60))
+                more = batch.count > 60
+            } catch { if !Task.isCancelled { store.report(error); more = page > 0; if page > 0 { page -= 1 } } }
         }
         .confirmationDialog("彻底删除札记“\(confirmPurge?.title ?? "")”？", isPresented: Binding(get: { confirmPurge != nil }, set: { if !$0 { confirmPurge = nil } })) {
             Button("彻底删除", role: .destructive) { if let n = confirmPurge { store.purgeIdeaNote(n.id) }; confirmPurge = nil }
