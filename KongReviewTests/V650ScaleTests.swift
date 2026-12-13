@@ -72,17 +72,27 @@ final class V650ScaleTests: XCTestCase {
         defer { try? pool.close() }
         let old = try AppDatabase(pool,upTo:"v30-notes-merge")
         try old.save(Highlight(text:"旧版原文"))
-        try SafeStorage.preserveOldLibrary(pool,directory:dir)
-        let saved = try XCTUnwrap(FileManager.default.contentsOfDirectory(at:dir.appendingPathComponent("升级前备份"),includingPropertiesForKeys:nil).first { $0.pathExtension == "sqlite" })
-        let db = try AppDatabase(pool)
-        try db.save(Highlight(text:"升级后"))
-        let current = try BackupService.backupNow(db:db,directory:dir)
-        try FullBackupService.verifyDatabaseArchive(current)
-        try FullBackupService.verifyDatabaseArchive(saved)
-        try db.restore(from:saved)
-        XCTAssertEqual(try db.highlights().map(\.text),["旧版原文"])
-        try db.restore(from:current)
-        XCTAssertEqual(try db.highlights().count,2)
+        var phase = "旧库快照"
+        do {
+            try SafeStorage.preserveOldLibrary(pool,directory:dir)
+            let saved = try XCTUnwrap(FileManager.default.contentsOfDirectory(at:dir.appendingPathComponent("升级前备份"),includingPropertiesForKeys:nil).first { $0.pathExtension == "sqlite" })
+            phase = "let db = try AppDatabase(pool)"
+            let db = try AppDatabase(pool)
+            phase = "try db.save(Highlight(text:\"升级后\"))"
+            try db.save(Highlight(text:"升级后"))
+            phase = "let current = try BackupService.backupNow(db:db,directory:dir)"
+            let current = try BackupService.backupNow(db:db,directory:dir)
+            phase = "try FullBackupService.verifyDatabaseArchive(current)"
+            try FullBackupService.verifyDatabaseArchive(current)
+            phase = "try FullBackupService.verifyDatabaseArchive(saved)"
+            try FullBackupService.verifyDatabaseArchive(saved)
+            phase = "try db.restore(from:saved)"
+            try db.restore(from:saved)
+            XCTAssertEqual(try db.highlights().map(\.text),["旧版原文"])
+            phase = "try db.restore(from:current)"
+            try db.restore(from:current)
+            XCTAssertEqual(try db.highlights().count,2)
+        } catch { XCTFail("\(phase) · \(String(reflecting:error))") }
     }
 
     func testLargeLibrary() throws {

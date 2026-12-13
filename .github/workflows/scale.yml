@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: kr-650-final
+  group: kr-650-snapshot
   cancel-in-progress: true
 jobs:
   mac:

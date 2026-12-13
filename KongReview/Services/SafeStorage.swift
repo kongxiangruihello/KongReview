@@ -51,11 +51,19 @@ enum SafeStorage {
         try requireSpace(dir,bytes:0)
         var cloned = false
         if let pool = writer as? DatabasePool {
-            cloned = try pool.writeWithoutTransaction { db in
+            cloned = (try? pool.writeWithoutTransaction { db in
                 guard try String.fetchOne(db,sql:"PRAGMA journal_mode") == "wal",
                       let r = try Row.fetchOne(db,sql:"PRAGMA wal_checkpoint(PASSIVE)"),
                       (r[0] as Int) == 0, (r[1] as Int) == (r[2] as Int) else { return false }
                 return clonefile(pool.path, temp.path, 0) == 0
+            }) ?? false
+            if cloned {
+                do { try verify(temp); return }
+                catch {
+                    AppLog.write("文件克隆校验未通过，改用 SQLite 在线备份。")
+                    discardTemporary(temp)
+                    cloned = false
+                }
             }
         }
         if !cloned {
@@ -70,7 +78,10 @@ enum SafeStorage {
         try verify(temp)
     }
     static func discardTemporary(_ u: URL) {
-        for suffix in ["","-shm","-wal","-journal"] { try? fm.removeItem(atPath:u.path+suffix) }
+        for suffix in ["","-shm","-wal","-journal"] {
+            let path = u.path + suffix
+            if fm.fileExists(atPath:path) { try? fm.removeItem(atPath:path) }
+        }
     }
     static func preserveOldLibrary(_ pool: DatabasePool, directory: URL) throws {
         let old = try pool.read { db -> Bool in
