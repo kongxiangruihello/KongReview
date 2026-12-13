@@ -105,7 +105,7 @@ extension AppDatabase {
                 var w = scheduler.weight(of:h,sourceWeight:h.sourceId.flatMap { weights[$0] } ?? 1,now:now)
                 guard w > 0 else { continue }
                 if let m = multipliers[id] { w = max(scheduler.config.minimumWeight,w*m) }
-                let score = log(Double.random(in:Double.leastNonzeroMagnitude..<1,using:&rng)) / w
+                let score = Foundation.log(Double.random(in:Double.leastNonzeroMagnitude..<1,using:&rng)) / w
                 if score < floor { continue }
                 best.append((id,score))
                 if best.count / 2 >= count {

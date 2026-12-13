@@ -285,6 +285,7 @@ final class LibraryStore {
     var cardSyncOffer: CardSyncOffer?
     /// FSRS 优化、整理数据库等后台任务的状态文字
     var maintenanceProgress: String?
+    var editingNoteIDs = Set<Int64>()
     /// 每次刷新后调用（菜单栏数字、提醒内容）
     var onReload: (() -> Void)?
     /// 有封面的出处
@@ -1501,7 +1502,7 @@ final class LibraryStore {
 
     /// 整理数据库：先备份，再删掉没有卡片引用的图片、VACUUM 收回空间
     func compactDatabase() {
-        guard maintenanceProgress == nil,editorDraft == nil,cardEditor == nil,review.editorSession == nil else {
+        guard maintenanceProgress == nil,editorDraft == nil,cardEditor == nil,review.editorSession == nil, ideaNoteComposer == nil, editingNoteIDs.isEmpty, !fullBackupBusy else {
             infoMessage = "请先保存或关闭正在编辑的内容，再整理数据库。"; return
         }
         let draftMedia: Set<String>
@@ -1536,7 +1537,7 @@ final class LibraryStore {
                 try BackupService.backupNow(db: db)
                 let latest: Set<String> = try await MainActor.run {
                     guard self.editorDraft == nil, self.cardEditor == nil, self.review.editorSession == nil,
-                          self.ideaNoteComposer == nil, !self.fullBackupBusy else { throw EditorMediaFile.MediaError.changed }
+                          self.ideaNoteComposer == nil, self.editingNoteIDs.isEmpty, !self.fullBackupBusy else { throw EditorMediaFile.MediaError.changed }
                     return try self.draftPersistence?.referencedMedia() ?? []
                 }
                 let r = try db.compact(additionalMedia:latest.union(draftMedia),approved:preview)

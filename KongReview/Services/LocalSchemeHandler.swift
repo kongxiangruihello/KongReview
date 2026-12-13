@@ -1,5 +1,6 @@
 import Foundation
 import WebKit
+import GRDB
 import UniformTypeIdentifiers
 import KongReviewCore
 
@@ -17,7 +18,7 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     private var usePreviews = false
-    private var pending: [ObjectIdentifier:Operation] = [:]
+    private var pending: [ObjectIdentifier:(operation:Operation, task:WKURLSchemeTask, token:UUID)] = [:]
     static func register(on config: WKWebViewConfiguration, store: LibraryStore?, previews: Bool = false) {
         let h = LocalSchemeHandler(store: store)
         h.usePreviews = previews
@@ -33,18 +34,22 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
         if url.scheme == "kr-media" {
             let name = url.path.hasPrefix("/") ? String(url.path.dropFirst()) : url.path
             let decoded = name.removingPercentEncoding ?? name
-            guard let db = store?.db else { fail(task); return }
-            let previews = usePreviews
+            guard let writer = store?.db.writer else { fail(task); return }
+            let previews = usePreviews, token = UUID()
             let op = BlockOperation { [weak self] in
                 let mime = Self.mime(for:decoded)
-                let output = (try? db.media(named:decoded)).map { previews ? MediaPreviews.preview($0,mime:mime) : ($0,mime) }
+                let bytes = try? writer.read { db in
+                    try Data.fetchOne(db,sql:"SELECT data FROM card_media WHERE name=?",arguments:[decoded])
+                }
+                let output = bytes.map { previews ? MediaPreviews.preview($0,mime:mime) : ($0,mime) }
                 Task { @MainActor [weak self] in
-                    guard let self, self.pending.removeValue(forKey:key) != nil, self.active.contains(key) else { return }
+                    guard let self, self.pending[key]?.token == token,
+                          let task = self.pending.removeValue(forKey:key)?.task, self.active.contains(key) else { return }
                     if let output { self.respond(task,url:url,data:output.0,mime:output.1) }
                     else { self.fail(task) }
                 }
             }
-            pending[key] = op
+            pending[key] = (op,task,token)
             MediaPreviews.queue.addOperation(op)
             return
         }
@@ -68,7 +73,7 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
-        pending.removeValue(forKey:ObjectIdentifier(task))?.cancel()
+        pending.removeValue(forKey:ObjectIdentifier(task))?.operation.cancel()
         active.remove(ObjectIdentifier(task))
     }
 

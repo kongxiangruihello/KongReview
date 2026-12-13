@@ -135,7 +135,14 @@ struct IdeaNoteView: View {
         .background(ReviewPalette.page)
         .navigationTitle(detail?.note.title ?? "札记")
         .task(id: "\(noteId)|\(store.ideaNoteRevision)|\(store.questionRevision)") { await load() }
-        .onDisappear { if editing { commit() } }
+        .onChange(of:editing) {
+            if editing { store.editingNoteIDs.insert(noteId) }
+            else { store.editingNoteIDs.remove(noteId) }
+        }
+        .onDisappear {
+            if editing { commit() }
+            store.editingNoteIDs.remove(noteId)
+        }
         .sheet(isPresented: $picking) {
             HighlightPickerSheet(excluding: Set(detail?.highlights.compactMap(\.id) ?? [])) { ids in
                 store.addHighlights(ids, toIdeaNote: noteId)
