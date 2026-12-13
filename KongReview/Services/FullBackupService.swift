@@ -278,6 +278,18 @@ enum FullBackupService {
         // 4.1.2：按备份里已完成的迁移定位版本（3.16 起每版新增迁移，以前只认最新结构，旧版备份会被拒绝）
         let targetMigration = try backupMigrationTarget(identifiers)
         let reference = try AppDatabase(DatabaseQueue(), upTo:targetMigration)
+        // v30 created the archival tables only when there were questions or notebooks.
+        // Reproduce that exact layout on the trusted empty reference, never on the archive.
+        let hasArchive = try queue.read { try $0.tableExists("merged_question") }
+        if hasArchive && identifiers.contains("v30-notes-merge") {
+            try reference.writer.write { db in
+                for (source,archive) in AppDatabase.notesMergeArchives {
+                    if try !db.tableExists(archive) {
+                        try db.execute(sql:"CREATE TABLE \(archive) AS SELECT * FROM \(source) WHERE 0")
+                    }
+                }
+            }
+        }
         let schema = try reference.writer.read { try schemaSignature($0) }
         return try queue.read { db in
             guard try schemaSignature(db) == schema else { throw BackupError.unsupported }

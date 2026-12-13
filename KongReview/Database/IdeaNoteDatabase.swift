@@ -127,6 +127,7 @@ extension AppDatabase {
 
     /// 题目新增或改变后，原先“未建”的链接可能已能解析：重建所有含 [[ 的札记的出链
     static func rebuildAllIdeaNoteLinks(_ db: Database) throws {
+        try syncNoteKeys(db)
         for row in try Row.fetchAll(db, sql: "SELECT id, body FROM idea_note WHERE body LIKE '%[[%'") {
             try rebuildIdeaNoteLinks(db, noteId: row["id"], body: row["body"])
         }

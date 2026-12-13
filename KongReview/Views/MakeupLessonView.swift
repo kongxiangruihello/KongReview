@@ -53,7 +53,7 @@ struct MakeupLessonView: View {
                     }
                     if let error {
                         Text(error).foregroundStyle(ReviewPalette.pending)
-                        Button("重新载入") { load() }
+                        Button("重新载入") { Task { await load() } }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -61,7 +61,7 @@ struct MakeupLessonView: View {
         }
         .padding(22)
         .frame(minWidth: 560, idealWidth: 680, minHeight: 410, idealHeight: 580)
-        .task { load() }
+        .task { await load() }
     }
 
     @ViewBuilder private func questionBody(_ content: MakeupLessonContent) -> some View {
@@ -128,10 +128,16 @@ struct MakeupLessonView: View {
         }
     }
 
-    private func load() {
+    private func load() async {
         do {
             guard !store.fullBackupBusy else { throw CheckinMakeupError(message: "正在处理完整备份，请稍后再试。") }
-            lesson = try store.db.prepareMakeupLesson(day: day, review: ReviewSessionRecord.load(key: ReviewSessionRecord.key(theme: nil)))
+            let db = store.db, date = day, review = ReviewSessionRecord.load(key:ReviewSessionRecord.key(theme:nil))
+            error = nil
+            let prepared = try await Task.detached(priority:.userInitiated) {
+                try db.prepareMakeupLesson(day:date,review:review)
+            }.value
+            guard !Task.isCancelled else { return }
+            lesson = prepared
             error = nil
             try loadQuestion()
         } catch { self.error = error.localizedDescription }

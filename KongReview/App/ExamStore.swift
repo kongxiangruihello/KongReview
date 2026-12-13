@@ -89,30 +89,24 @@ extension LibraryStore {
         let today = ReviewSessionRecord.dayString(now)
         if let saved = ReviewSessionRecord.load(key: key), saved.day == today { return saved }
         let dailyCount = max(0, UserDefaults.standard.object(forKey: SettingsKeys.dailyCount) as? Int ?? 10)
-        let scheduler = ReviewScheduler(config: .init(dailyCount: dailyCount, masteryLimit: 0))
-        let (highlights, weights) = try db.examPool()
         let bias = (try? db.reviewBias(focus: learningFocus)) ?? ReviewBias()
-        let byID = Dictionary(highlights.compactMap { h in h.id.map { ($0, h) } }, uniquingKeysWith: { a, _ in a })
         // 6.3.4：补考、新录、卡片屡错的摘录三类排在最前的，合计至多占每日条数的一半，其余留给平常的加权抽样
         let priorityRoom = Self.examPriorityCap(dailyCount)
-        // 多取几条再筛：排在前面的若不在今天的候选里（如出处的回顾权重为 0），不让它白占名额
+        // 三个优先队列的 SQL 已排除弃置与删除的摘录。
         let retests = try Array(db.examRetestHighlightIDs(now: now, limit: min(priorityRoom, AppDatabase.examRetestPerDay) + 20)
-            .filter { byID[$0] != nil }.prefix(min(priorityRoom, AppDatabase.examRetestPerDay)))
+            .prefix(min(priorityRoom, AppDatabase.examRetestPerDay)))
         // 6.0.8：新录的摘录排在补考之后（录进来的第二天起第 1 次，隔两天第 2 次）
         let freshRoom = min(ExamFresh.perDay(), max(0, priorityRoom - retests.count))
         let fresh = ((try? db.examFreshCandidates(now: now, limit: freshRoom + retests.count + 20)) ?? [])
-            .filter { byID[$0.id] != nil && !retests.contains($0.id) }.prefix(freshRoom)
+            .filter { !retests.contains($0.id) }.prefix(freshRoom)
         let early = Set(retests + fresh.map(\.id))
-        let refresh = bias.refresh.compactMap { byID[$0.id] }.filter { !early.contains($0.id ?? -1) }
+        let refresh = bias.refresh.filter { !early.contains($0.id) }
             .prefix(max(0, priorityRoom - early.count))
-        let first = retests + fresh.map(\.id) + refresh.compactMap(\.id)
+        let first = retests + fresh.map(\.id) + refresh.map { $0.id }
         ExamFresh.Session(day: today, rounds: Dictionary(fresh.map { ($0.id, $0.round) }, uniquingKeysWith: { a, _ in a }),
                           priority: first.count).save()
-        let taken = Set(first)
-        let pool = highlights.filter { !taken.contains($0.id ?? -1) }
-        var rng = SeededGenerator.forDay(now)
-        let session = scheduler.makeSession(highlights: pool, sourceWeights: weights, multipliers: bias.multipliers, now: now, using: &rng)
-        let regular = session.all.prefix(max(0, dailyCount - first.count)).compactMap(\.id)
+        let regular = try db.drawExamIDs(now:now,count:max(0,dailyCount-first.count),
+                                         excluding:Set(first),multipliers:bias.multipliers)
         let record = ReviewSessionRecord(day: today, regularIds: Array((first + regular).prefix(max(dailyCount, first.count))), masteryIds: [], position: 0)
         record.save(key: key)
         return record

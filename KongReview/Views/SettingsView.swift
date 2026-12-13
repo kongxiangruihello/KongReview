@@ -327,6 +327,9 @@ private struct DataSettings: View {
                 HStack {
                     Button("立即备份") { ExportService.backupNow(store: store) }
                     Button("从备份恢复…") { store.showBackups() }
+                    Button("升级前的学习库") {
+                        NSWorkspace.shared.open(SafeStorage.directory.appendingPathComponent("升级前备份"))
+                    }
                     Button("打开备份文件夹") {
                         if let dir = try? BackupService.directory() {
                             NSWorkspace.shared.activateFileViewerSelecting([dir])
@@ -663,7 +666,7 @@ private struct UpdateSettings: View {
             Button("回退") { updater.rollback() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("只换回应用本身，学习库保持现在的样子（新版本加过的内容旧版本可能不显示）。每次更新前都备份过学习库，可在“数据 → 从备份恢复”找回。")
+            Text("此操作只更换应用。回退前请先导出完整备份。如需恢复到升级前的数据，可在“数据 → 从备份恢复”选择标有“6.5.0升级前”的快照。")
         }
     }
 

@@ -107,9 +107,9 @@ final class V650ScaleTests: XCTestCase {
         }
         print("SCALE mean card query ms",Date().timeIntervalSince(t)*20)
         let a = Date()
-        let pool = try db.examPool()
-        XCTAssertEqual(pool.0.count,200000)
-        print("SCALE candidate read ms",Date().timeIntervalSince(a)*1000)
+        let sampled = try db.drawExamIDs(now:Date(),count:20,excluding:[],multipliers:[:])
+        XCTAssertEqual(Set(sampled).count,20)
+        print("SCALE weighted sample ms",Date().timeIntervalSince(a)*1000)
         let b = Date()
         _ = try db.saveIdeaNote(id:2000,title:"观点2000",body:"[[观点3]]")
         print("SCALE linked note save ms",Date().timeIntervalSince(b)*1000)
@@ -146,5 +146,46 @@ extension V650ScaleTests {
             XCTAssertEqual(fresh.first?.total,1)
             while try db.indexBatch() {}
         }
+    }
+}
+
+extension V650ScaleTests {
+    func testWeightedSampleMatchesOriginal() throws {
+        let db = try AppDatabase(DatabaseQueue())
+        let now = Date(timeIntervalSince1970:1797000000)
+        var src = Source(title:"古籍")
+        src.reviewWeight = 0.37
+        let id = try db.save(src).id
+        for i in 1...153 {
+            var h = Highlight(sourceId:i%2==0 ? id : nil,text:"摘录\(i)",isFavorite:i%7==0,isDiscarded:i%11==0,
+                              lastSurfacedAt:now.addingTimeInterval(-86400*Double(i)),createdAt:now)
+            h.frequency = (i%3)-1
+            try db.save(h)
+        }
+        let (all,weights) = try db.reviewCandidates(tag:nil)
+        let excluded: Set<Int64> = [3,8,9]
+        let bias: [Int64:Double] = [10:2.0,12:0.25]
+        for n in [0,1,10,35,300] {
+            let scheduler = ReviewScheduler(config:.init(dailyCount:n,masteryLimit:0))
+            var rng = SeededGenerator.forDay(now)
+            let result = scheduler.makeSession(highlights:all.filter { !excluded.contains($0.id ?? -1) },
+                                                sourceWeights:weights,multipliers:bias,now:now,using:&rng)
+            let actual = try db.drawExamIDs(now:now,count:n,excluding:excluded,multipliers:bias)
+            XCTAssertEqual(actual,result.all.compactMap(\.id))
+        }
+    }
+
+    func testMergedArchiveAndIntegrity() throws {
+        let db = try AppDatabase(DatabaseQueue())
+        _ = try db.createNotebook(title:"归档笔记")
+        _ = try db.mergeIntoIdeaNotes()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:dir) }
+        let saved = try BackupService.backupNow(db:db,directory:dir)
+        try FullBackupService.verifyDatabaseArchive(saved)
+        let bad = dir.appendingPathComponent("bad.sqlite")
+        try Data("invalid".utf8).write(to:bad)
+        XCTAssertThrowsError(try SafeStorage.verify(bad))
     }
 }

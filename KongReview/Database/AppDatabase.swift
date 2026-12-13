@@ -67,6 +67,7 @@ final class AppDatabase {
         if let migration { try migrator.migrate(writer, upTo: migration) }
         else {
             try migrator.migrate(writer)
+            try writer.write { try Self.syncNoteKeys($0) }
             // 4.1.1：旧版本或旧备份里遗留的专题问题，打开时补转入问题簿
             _ = try convertLegacyTopicQuestions()
             // 6.4.0：补转入的问题随即并入札记
@@ -100,6 +101,7 @@ final class AppDatabase {
 
     func migrateIfNeeded() throws {
         try migrator.migrate(writer)
+        try writer.write { try Self.syncNoteKeys($0) }
         _ = try convertLegacyTopicQuestions()
         if NotesMergeSwitch.onOpen { _ = try mergeIntoIdeaNotes() }
     }

@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: kr-storage-650
+  group: kr-650-final
   cancel-in-progress: true
 jobs:
   mac:

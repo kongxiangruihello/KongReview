@@ -94,6 +94,7 @@ enum SafeStorage {
         defer { discardTemporary(temp) }
         try FullBackupService.verifyDatabaseArchive(source)
         try fm.copyItem(at:source,to:temp)
+        try FullBackupService.verifyDatabaseArchive(temp)
         let staged = try AppDatabase(DatabaseQueue(path:temp.path))
         try staged.writer.close()
         try verify(temp,thorough:true)

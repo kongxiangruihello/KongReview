@@ -35,15 +35,13 @@ extension AppDatabase {
         CREATE INDEX kr_links_target ON kr_links(titleKey,noteId);
         INSERT INTO kr_titles SELECT id,kr_title_key(title) FROM idea_note;
         INSERT INTO kr_links SELECT n.id,j.value FROM idea_note n,json_each(kr_mentions(n.body)) j WHERE n.body LIKE '%[[%';
+        CREATE TABLE kr_note_changes(id INTEGER PRIMARY KEY);
         CREATE TRIGGER kr_notes_insert AFTER INSERT ON idea_note BEGIN
-          INSERT INTO kr_titles VALUES(new.id,kr_title_key(new.title));
-          INSERT INTO kr_links SELECT new.id,value FROM json_each(kr_mentions(new.body));
+          INSERT INTO kr_note_changes VALUES(new.id) ON CONFLICT DO NOTHING;
         END;
         CREATE TRIGGER kr_notes_update AFTER UPDATE OF title,body ON idea_note
         WHEN new.title IS NOT old.title OR new.body IS NOT old.body BEGIN
-          UPDATE kr_titles SET titleKey=kr_title_key(new.title) WHERE id=new.id;
-          DELETE FROM kr_links WHERE noteId=new.id;
-          INSERT INTO kr_links SELECT new.id,value FROM json_each(kr_mentions(new.body));
+          INSERT INTO kr_note_changes VALUES(new.id) ON CONFLICT DO NOTHING;
         END;
         CREATE TRIGGER kr_notes_delete AFTER DELETE ON idea_note BEGIN
           DELETE FROM kr_titles WHERE id=old.id;
@@ -52,8 +50,23 @@ extension AppDatabase {
         """)
     }
 
+    // Older versions can still write notes without registering new SQLite functions.
+    static func syncNoteKeys(_ db: Database) throws {
+        guard try db.tableExists("kr_note_changes"),
+              try Int.fetchOne(db,sql:"SELECT 1 FROM kr_note_changes LIMIT 1") != nil else { return }
+        try db.execute(sql:"""
+            DELETE FROM kr_titles WHERE id IN (SELECT id FROM kr_note_changes);
+            DELETE FROM kr_links WHERE noteId IN (SELECT id FROM kr_note_changes);
+            INSERT INTO kr_titles SELECT id,kr_title_key(title) FROM idea_note WHERE id IN (SELECT id FROM kr_note_changes);
+            INSERT INTO kr_links SELECT n.id,j.value FROM idea_note n,json_each(kr_mentions(n.body)) j
+              WHERE n.id IN (SELECT id FROM kr_note_changes);
+            DELETE FROM kr_note_changes;
+            """)
+    }
+
     static func refreshLinks(_ db: Database, id: Int64, titles: [String]) throws {
         guard try db.tableExists("kr_links") else { try rebuildAllIdeaNoteLinks(db); return }
+        try syncNoteKeys(db)
         var ids: Set<Int64> = [id]
         for key in Set(titles.map { WikiLinks.key($0) }) {
             ids.formUnion(try Int64.fetchAll(db, sql: "SELECT noteId FROM kr_links WHERE titleKey=?", arguments: [key]))
@@ -66,8 +79,11 @@ extension AppDatabase {
     }
 
     // The daily paper does not use mastery. Preserve the same seeded iteration order.
-    func examPool() throws -> ([Highlight], [Int64:Double]) {
-        try writer.read { db in
+    func drawExamIDs(now: Date, count: Int, excluding: Set<Int64>, multipliers: [Int64:Double]) throws -> [Int64] {
+        guard count > 0 else { return [] }
+        let scheduler = ReviewScheduler(config:.init(dailyCount:count, masteryLimit:0))
+        return try writer.read { db in
+            var rng = SeededGenerator.forDay(now)
             var weights: [Int64:Double] = [:]
             let sources = try Row.fetchCursor(db, sql:"SELECT id,reviewWeight FROM source")
             while let s = try sources.next() { weights[s["id"]] = s["reviewWeight"] }
@@ -75,15 +91,30 @@ extension AppDatabase {
                 SELECT id,sourceId,isFavorite,frequency,lastSurfacedAt FROM highlight
                 WHERE isDiscarded=0 AND deletedAt IS NULL ORDER BY createdAt DESC,id DESC
                 """)
-            var result: [Highlight] = []
+            // Keep only the highest keys. Swift's stable sort preserves the old
+            // tie order. A two-batch buffer bounds memory even for a very large library.
+            var best: [(id:Int64,score:Double)] = []
+            var floor = -Double.infinity
             let epoch = Date(timeIntervalSince1970: 0)
             while let r = try rows.next() {
-                var h = Highlight(id:r["id"], sourceId:r["sourceId"], text:"", isFavorite:r["isFavorite"],
+                let id: Int64 = r["id"]
+                if excluding.contains(id) { continue }
+                var h = Highlight(id:id, sourceId:r["sourceId"], text:"", isFavorite:r["isFavorite"],
                                   lastSurfacedAt:r["lastSurfacedAt"], createdAt:epoch, updatedAt:epoch)
                 h.frequency = r["frequency"]
-                result.append(h)
+                var w = scheduler.weight(of:h,sourceWeight:h.sourceId.flatMap { weights[$0] } ?? 1,now:now)
+                guard w > 0 else { continue }
+                if let m = multipliers[id] { w = max(scheduler.config.minimumWeight,w*m) }
+                let score = log(Double.random(in:Double.leastNonzeroMagnitude..<1,using:&rng)) / w
+                if score < floor { continue }
+                best.append((id,score))
+                if best.count / 2 >= count {
+                    best.sort { $0.score > $1.score }
+                    best.removeLast(best.count-count)
+                    floor = best[count-1].score
+                }
             }
-            return (result, weights)
+            return best.sorted { $0.score > $1.score }.prefix(count).map { $0.id }
         }
     }
 
