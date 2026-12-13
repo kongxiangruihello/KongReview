@@ -1,0 +1,24 @@
+name: KongReview scale validation
+on:
+  push:
+    branches: ['optimize/kr-650']
+permissions:
+  contents: read
+concurrency:
+  group: kr-scale-650
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: swift test --filter V650
+        env:
+          KR_SCALE: '1'
+      - run: swift test
+      - run: swift test --package-path Packages/KongReviewCore
