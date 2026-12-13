@@ -17,7 +17,7 @@ struct CardWebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        LocalSchemeHandler.register(on: config, store: store)
+        LocalSchemeHandler.register(on: config, store: store, previews:true)
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.setValue(false, forKey: "drawsBackground")
         wv.navigationDelegate = context.coordinator

@@ -345,15 +345,10 @@ private struct DataSettings: View {
             Section("存储") {
                 Text("全部数据保存在一个 SQLite 文件中。删除的摘录在“最近删除”里保留 30 天。")
                     .font(.callout)
-                let f = ByteCountFormatter()
-                LabeledContent("数据文件", value: f.string(fromByteCount: store.db.fileSize()))
-                ForEach(Array(((try? store.db.storageBreakdown()) ?? []).enumerated()), id: \.offset) { _, item in
-                    LabeledContent(item.0, value: f.string(fromByteCount: item.1))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                StorageHealthView()
                 Button("整理数据库…") { store.compactDatabase() }
                     .disabled(store.maintenanceProgress != nil)
-                Text("删除没有卡片再用到的图片，并用 SQLite 的 VACUUM 收回删除数据后留下的空间。整理前自动备份。")
+                Text("先预览未引用的媒体，确认后备份并复查。保留摘录、记忆卡、札记、修订记录及草稿中的图片。")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("在访达中显示数据文件夹") {

@@ -50,7 +50,7 @@ final class LibraryStore {
     let usesBackgroundStatistics: Bool
     @ObservationIgnored private var indexing: Task<Void,Never>?
     func scheduleSearchIndex() {
-        guard usesBackgroundStatistics else { return }
+        guard usesBackgroundStatistics, !underPressure else { return }
         indexing?.cancel()
         let db = self.db
         indexing = Task.detached(priority:.utility) {
@@ -849,11 +849,39 @@ final class LibraryStore {
     // MARK: 1.0：相关摘录
 
     /// 相关摘录索引（后台建立；数据变化 10 秒后重建）
+    @ObservationIgnored private var pressureSource: DispatchSourceMemoryPressure?
+    @ObservationIgnored private var underPressure = false
+    var lastPressure: Date?
+    var lastPaperMilliseconds: Double?
+    func observePressure() {
+        let monitor = DispatchSource.makeMemoryPressureSource(eventMask:[.warning,.critical,.normal],queue:.main)
+        monitor.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, let source = self.pressureSource else { return }
+                self.underPressure = !source.data.contains(.normal)
+                if self.underPressure {
+                    self.lastPressure = Date()
+                    self.relatedTask?.cancel()
+                    self.indexing?.cancel()
+                    self.relatedIndex = nil
+                    self.examCache = nil
+                    MediaPreviews.cache.removeAllObjects()
+                } else {
+                    self.scheduleSearchIndex()
+                    self.scheduleRelatedRebuild()
+                }
+            }
+        }
+        pressureSource = monitor
+        monitor.resume()
+    }
+
     var relatedIndex: RelatedIndex?
     private var relatedTask: Task<Void, Never>?
 
     func scheduleRelatedRebuild(delay: UInt64 = 10) {
         relatedTask?.cancel()
+        guard !underPressure else { return }
         let db = self.db
         let wait = relatedIndex == nil ? 1 : delay
         relatedTask = Task { @MainActor in
@@ -863,7 +891,7 @@ final class LibraryStore {
                 guard let docs = try? db.relatedDocs() else { return nil }
                 return RelatedIndex(docs)
             }.value
-            if let built { self.relatedIndex = built }
+            if !Task.isCancelled, !self.underPressure, let built { self.relatedIndex = built }
         }
     }
 
@@ -1140,6 +1168,15 @@ final class LibraryStore {
         guard let deck = study.deck else { return }
         if let nid = study.notebookId {
             nextNotebookCard(nid, now: now)
+            return
+        }
+        if focusHighlightIDs.isEmpty {
+            do {
+                study.current = try db.nextExamCard(now:now,learningOnly:false,limits:CardSettings.limits(now:now),
+                                                    deck:study.allDecks ? nil : deck)
+                study.showingAnswer = false
+                study.finished = study.current == nil
+            } catch { report(error) }
             return
         }
         let cards = (try? study.allDecks ? db.cards() : db.cards(deck: deck)) ?? []
@@ -1594,6 +1631,7 @@ final class LibraryStore {
 
     /// 启动时的例行维护：清除过期的“最近删除”，并做当天的自动备份
     func runStartupMaintenance() {
+        observePressure()
         let db = self.db
         Task.detached(priority:.utility) { [weak self] in
             do {

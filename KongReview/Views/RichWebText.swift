@@ -102,7 +102,7 @@ struct RichWebViewRep: NSViewRepresentable {
     func makeNSView(context: Context) -> PassThroughWebView {
         let config = WKWebViewConfiguration()
         config.userContentController.add(WeakScriptHandler(context.coordinator), name: "krHeight")
-        LocalSchemeHandler.register(on: config, store: store)
+        LocalSchemeHandler.register(on: config, store: store, previews:true)
         let wv = PassThroughWebView(frame: .zero, configuration: config)
         wv.setValue(false, forKey: "drawsBackground")
         wv.navigationDelegate = context.coordinator

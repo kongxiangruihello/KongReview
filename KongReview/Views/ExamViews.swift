@@ -106,7 +106,9 @@ struct ExamView: View {
     // MARK: 组卷
 
     private func load() {
+        let start = ProcessInfo.processInfo.systemUptime
         paper = store.examPaper()
+        store.lastPaperMilliseconds = (ProcessInfo.processInfo.systemUptime - start) * 1000
         if let pick = ExamRotation.next(turn: turn, available: paper.available) {
             current = paper.question(pick.kind, day: Date())
             turn = pick.turn

@@ -16,8 +16,11 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
         self.store = store
     }
 
-    static func register(on config: WKWebViewConfiguration, store: LibraryStore?) {
+    private var usePreviews = false
+    private var pending: [ObjectIdentifier:Operation] = [:]
+    static func register(on config: WKWebViewConfiguration, store: LibraryStore?, previews: Bool = false) {
         let h = LocalSchemeHandler(store: store)
+        h.usePreviews = previews
         config.setURLSchemeHandler(h, forURLScheme: ArticleImages.scheme)
         config.setURLSchemeHandler(h, forURLScheme: "kr-media")
     }
@@ -30,11 +33,19 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
         if url.scheme == "kr-media" {
             let name = url.path.hasPrefix("/") ? String(url.path.dropFirst()) : url.path
             let decoded = name.removingPercentEncoding ?? name
-            if let data = try? store?.db.media(named: decoded) {
-                respond(task, url: url, data: data, mime: Self.mime(for: decoded))
-            } else {
-                fail(task)
+            guard let db = store?.db else { fail(task); return }
+            let previews = usePreviews
+            let op = BlockOperation { [weak self] in
+                let mime = Self.mime(for:decoded)
+                let output = (try? db.media(named:decoded)).map { previews ? MediaPreviews.preview($0,mime:mime) : ($0,mime) }
+                Task { @MainActor [weak self] in
+                    guard let self, self.pending.removeValue(forKey:key) != nil, self.active.contains(key) else { return }
+                    if let output { self.respond(task,url:url,data:output.0,mime:output.1) }
+                    else { self.fail(task) }
+                }
             }
+            pending[key] = op
+            MediaPreviews.queue.addOperation(op)
             return
         }
 
@@ -57,6 +68,7 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
+        pending.removeValue(forKey:ObjectIdentifier(task))?.cancel()
         active.remove(ObjectIdentifier(task))
     }
 
@@ -64,7 +76,7 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
         guard active.remove(ObjectIdentifier(task)) != nil else { return }
         let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                                    headerFields: ["Content-Type": mime, "Content-Length": "\(data.count)",
-                                                  "Cache-Control": "max-age=31536000"])!
+                                                  "Cache-Control": url.scheme == "kr-media" ? "no-store" : "max-age=31536000"])!
         task.didReceive(resp)
         task.didReceive(data)
         task.didFinish()

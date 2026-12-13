@@ -87,12 +87,14 @@ extension AppDatabase {
         }
     }
 
-    func nextExamCard(now: Date, learningOnly: Bool, limits: DailyLimitSettings) throws -> Card? {
+    func nextExamCard(now: Date, learningOnly: Bool, limits: DailyLimitSettings, deck: String? = nil) throws -> Card? {
         try writer.read { db in
-            let active = " FROM card WHERE deletedAt IS NULL AND isSuspended=0 AND "
+            var active = " FROM card WHERE deletedAt IS NULL AND isSuspended=0 AND "
+            var deckArgs: StatementArguments = []
+            if let deck { active += "deck=? AND "; deckArgs = [deck] }
             let learn = try Int64.fetchOne(db, sql: "SELECT id" + active + """
                 state IN ('learning','relearning') AND due<=? ORDER BY due,createdAt DESC,id DESC LIMIT 1
-                """, arguments:[now.addingTimeInterval(1200)])
+                """, arguments:deckArgs + [now.addingTimeInterval(1200)])
             let first = try learn.flatMap { try Card.fetchOne(db,key:$0) }
             if learningOnly || (first.map { $0.due <= now } ?? false) { return first }
             let ledger = try Self.fetchDailyLimitLedger(db, now: now, calendar: .current, limits: limits)
@@ -102,7 +104,7 @@ extension AppDatabase {
                 let condition = review ? "state='review' AND due<? ORDER BY due,createdAt DESC,id DESC" :
                     "state='new' ORDER BY createdAt,id"
                 let args: StatementArguments = review ? [end] : []
-                let rows = try Row.fetchCursor(db, sql:"SELECT id,deck" + active + condition, arguments:args)
+                let rows = try Row.fetchCursor(db, sql:"SELECT id,deck" + active + condition, arguments:deckArgs + args)
                 var blocked = Set<String>()
                 while let r = try rows.next() {
                     let deck: String = r["deck"]
