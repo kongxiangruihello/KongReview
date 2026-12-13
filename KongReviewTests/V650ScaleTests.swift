@@ -101,22 +101,31 @@ final class V650ScaleTests: XCTestCase {
         } catch { XCTFail("\(phase) · \(String(reflecting:error))") }
     }
 
-    func testLargeLibrary() throws {
+    func testLargeLibrary() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["KR_SCALE"] == "1")
         let db = try AppDatabase(DatabaseQueue())
         let start = Date()
-        try db.writer.write { d in
+        try await db.writer.write { d in
             try d.execute(sql:"""
             CREATE TEMP TABLE nums(n INTEGER PRIMARY KEY);
-            INSERT INTO nums WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<200000) SELECT i FROM seq;
-            INSERT INTO highlight(text,tags,createdAt,updatedAt) SELECT '中国思想史的学术札记'||n,'["思想史","经学"]','2026-01-01','2026-01-01' FROM nums;
-            INSERT INTO card(front,back,state,due,createdAt,updatedAt) SELECT '题目'||n,'答案','review','2026-01-01','2026-01-01','2026-01-01' FROM nums WHERE n<=50000;
-            INSERT INTO idea_note(title,body,createdAt,updatedAt) SELECT '观点'||n,'[[观点1]]','2026-01-01','2026-01-01' FROM nums WHERE n<=4000;
+            INSERT INTO nums WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<1000000) SELECT i FROM seq;
+            INSERT INTO highlight(text,tags,createdAt,updatedAt) SELECT '中国思想史的学术札记'||n,'["思想史","经学"]','2026-01-01','2026-01-01' FROM nums WHERE n<=500000;
+            INSERT INTO card(front,back,state,due,createdAt,updatedAt) SELECT '题目'||n,'答案','review','2026-01-01','2026-01-01','2026-01-01' FROM nums WHERE n<=200000;
+            INSERT INTO idea_note(title,body,createdAt,updatedAt) SELECT '观点'||n,'[[观点1]]','2026-01-01','2026-01-01' FROM nums WHERE n<=50000;
             INSERT INTO self_test_log(setKey,kind,recordId,result,at) SELECT 'exam','highlight',n,1,'2026-01-01' FROM nums;
+            INSERT INTO source(title,createdAt) SELECT '书目'||n,'2026-01-01' FROM nums WHERE n<=50000;
+            INSERT INTO card_media(name,data) SELECT 'scan-'||n||'.png',X'89504E470D0A1A0A0000000D49484452000000010000000108060000001F15C4890000000B4944415478DA636000020000050001E9FADCD80000000049454E44AE426082' FROM nums WHERE n<=100000;
             DROP TABLE nums;
             """)
         }
-        try db.writer.write { try AppDatabase.syncNoteKeys($0) }
+        try await db.writer.write { try AppDatabase.syncNoteKeys($0) }
+        let counts = try await db.writer.read { db in
+            try ["highlight","card","idea_note","source","card_media","self_test_log"].map { table in
+                try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM " + table) ?? 0
+            }
+        }
+        XCTAssertEqual(counts,[500000,200000,50000,50000,100000,1000000])
+        print("SCALE counts",counts)
         print("SCALE seed seconds",Date().timeIntervalSince(start))
         let t = Date()
         for _ in 0..<50 {
@@ -130,6 +139,18 @@ final class V650ScaleTests: XCTestCase {
         let b = Date()
         _ = try db.saveIdeaNote(id:2000,title:"观点2000",body:"[[观点3]]")
         print("SCALE linked note save ms",Date().timeIntervalSince(b)*1000)
+        let pages = try await db.ideaNoteSummaries(limit:60)
+        XCTAssertEqual(pages.count,60)
+        let t2 = Date()
+        while try db.indexBatch() {}
+        print("SCALE background indexing seconds",Date().timeIntervalSince(t2))
+        for term in ["仁","学术","札记499999"] {
+            let start = Date()
+            let results = try await db.globalSearch(query:term,kind:.highlight)
+            let expected = term == "仁" ? 0 : (term == "学术" ? 500000 : 1)
+            XCTAssertEqual(results.first?.total,expected)
+            print("SCALE search",term,Date().timeIntervalSince(start)*1000,"ms")
+        }
     }
 }
 
