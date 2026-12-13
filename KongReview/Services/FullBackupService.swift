@@ -262,6 +262,10 @@ enum FullBackupService {
         }
     }
 
+    static func verifyDatabaseArchive(_ url: URL) throws {
+        _ = try databaseCountsAndValidate(url, drafts:(0,0), settings:0)
+    }
+
     private static func databaseCountsAndValidate(_ url: URL, drafts: (Int, Int), settings: Int) throws -> Counts {
         var config = Configuration()
         config.readonly = true

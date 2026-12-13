@@ -755,6 +755,7 @@ final class LibraryStore {
                 let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
                 let safety = dir.appendingPathComponent("恢复前-\(stamp).sqlite")
                 try db.backup(to: safety)
+                try FullBackupService.verifyDatabaseArchive(info.url)
                 try db.restore(from: info.url)
                 AppLog.write("从备份恢复：\(info.url.lastPathComponent)；恢复前的数据另存为 \(safety.lastPathComponent)")
                 await MainActor.run {
@@ -1531,11 +1532,13 @@ final class LibraryStore {
 
     /// 启动时的例行维护：清除过期的“最近删除”，并做当天的自动备份
     func runStartupMaintenance() {
-        perform { try db.purgeTrash(olderThan: TrashPolicy.cutoff(now: Date())) }
-        do {
-            try BackupService.backupIfNeeded(db: db)
-        } catch {
-            report(error)
+        let db = self.db
+        Task.detached(priority:.utility) { [weak self] in
+            do {
+                try BackupService.backupIfNeeded(db: db)
+                let count = try db.purgeTrash(olderThan:TrashPolicy.cutoff(now:Date()))
+                if count > 0 { await self?.reload() }
+            } catch { await self?.report(error) }
         }
     }
 

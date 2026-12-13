@@ -119,6 +119,7 @@ final class AppDatabase {
         try migrateLegacyDatabase(from: legacy, to: url, configuration: config)
 
         let pool = try DatabasePool(path: url.path, configuration: config)
+        try SafeStorage.preserveOldLibrary(pool, directory:dir)
         try backupBeforeQuestionBook(pool, directory: dir)
         return try AppDatabase(pool)
     }

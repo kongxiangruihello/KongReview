@@ -210,6 +210,9 @@ struct BackupInfo: Identifiable, Hashable {
                 if !urls.contains(u) { urls.append(u) }
             }
         }
+        let folder = SafeStorage.directory.appendingPathComponent("升级前备份")
+        let older = (try? FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)) ?? []
+        urls += older.filter { $0.lastPathComponent.hasPrefix("6.5.0升级前-") && $0.pathExtension == "sqlite" }
         return urls.compactMap(read).sorted { $0.date > $1.date }
     }
 }

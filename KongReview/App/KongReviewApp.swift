@@ -25,13 +25,7 @@ struct KongReviewApp: App {
             return
         }
         LegacyMigration.migrateSettings()
-        let db: AppDatabase
-        do {
-            db = try AppDatabase.makeShared()
-        } catch {
-            // 数据库打不开时不要静默丢数据：直接终止并给出原因
-            fatalError("无法打开 KongReview 数据库：\(error)")
-        }
+        let db = SafeStorage.openWithRecovery()
         var draftStorage: EditorDraftPersistence?
         var draftError: String?
         do { draftStorage = try EditorDraftPersistence(directory: EditorDraftPersistence.defaultDirectory()) }

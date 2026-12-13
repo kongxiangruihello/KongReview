@@ -4,6 +4,7 @@ import KongReviewCore
 /// 每日自动备份：每天第一次启动时把数据库快照成 review-YYYY-MM-DD.sqlite，保留最近 30 份。
 enum BackupService {
     static let keepCount = 30
+    private static let backupLock = NSRecursiveLock()
 
     enum Location: String, CaseIterable {
         /// ~/Library/Application Support/KongReview/Backups
@@ -53,6 +54,7 @@ enum BackupService {
     /// 今天还没备份就备份一次；返回新备份的路径（已备份过则返回 nil）
     @discardableResult
     static func backupIfNeeded(db: AppDatabase, now: Date = Date(), directory: URL? = nil) throws -> URL? {
+        backupLock.lock(); defer { backupLock.unlock() }
         let dir = try directory ?? self.directory()
         let existing = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
         guard BackupPolicy.needsBackup(existing: existing, now: now) else { return nil }
@@ -63,16 +65,16 @@ enum BackupService {
     @discardableResult
     static func backupNow(db: AppDatabase, now: Date = Date(), directory: URL? = nil) throws -> URL {
         let fm = FileManager.default
+        backupLock.lock(); defer { backupLock.unlock() }
         let dir = try directory ?? self.directory()
         let target = dir.appendingPathComponent(BackupPolicy.fileName(for: now))
-        // VACUUM INTO 要求目标文件不存在：先写到临时名，成功后再替换
+        // 验证临时快照成功后再替换当天备份。
         let temp = dir.appendingPathComponent(".tmp-\(UUID().uuidString).sqlite")
-        try db.backup(to: temp)
-        if fm.fileExists(atPath: target.path) {
-            // 只会是当天较早的那份备份，用新快照取代
-            try fm.removeItem(at: target)
-        }
-        try fm.moveItem(at: temp, to: target)
+        defer { SafeStorage.discardTemporary(temp) }
+        try SafeStorage.snapshot(db.writer,to:temp)
+        if fm.fileExists(atPath:target.path) {
+            _ = try fm.replaceItemAt(target,withItemAt:temp)
+        } else { try fm.moveItem(at:temp,to:target) }
         UserDefaults.standard.set(now, forKey: lastBackupKey)
         try prune(directory: dir)
         return target
