@@ -44,6 +44,23 @@ enum SafeStorage {
         try queue.read { try validate($0,thorough:thorough) }
     }
 
+    // Change only the detached copy. A WAL header without its sidecars can
+    // prevent read-only opening on macOS. Publish a standalone rollback-journal DB.
+    private static func finalizeSnapshot(_ url: URL) throws {
+        var config = Configuration()
+        config.prepareDatabase { AppDatabase.registerFunctions($0) }
+        let queue = try DatabaseQueue(path:url.path,configuration:config)
+        do {
+            try queue.writeWithoutTransaction { db in
+                guard try String.fetchOne(db,sql:"PRAGMA journal_mode=DELETE") == "delete" else {
+                    throw StorageProblem("临时快照无法转为独立文件。")
+                }
+            }
+            try queue.close()
+        } catch { try? queue.close(); throw error }
+        try verify(url)
+    }
+
     // A fully checkpointed WAL database has a consistent main file. Within the
     // writer lock, APFS can clone it without copying unchanged media pages.
     static func snapshot(_ writer: any DatabaseWriter, to temp: URL) throws {
@@ -58,7 +75,7 @@ enum SafeStorage {
                 return clonefile(pool.path, temp.path, 0) == 0
             }) ?? false
             if cloned {
-                do { try verify(temp); return }
+                do { try finalizeSnapshot(temp); return }
                 catch {
                     AppLog.write("文件克隆校验未通过，改用 SQLite 在线备份。")
                     discardTemporary(temp)
@@ -75,7 +92,7 @@ enum SafeStorage {
             do { try writer.backup(to:queue); try queue.close() }
             catch { try? queue.close(); throw error }
         }
-        try verify(temp)
+        try finalizeSnapshot(temp)
     }
     static func discardTemporary(_ u: URL) {
         for suffix in ["","-shm","-wal","-journal"] {

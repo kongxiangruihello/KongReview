@@ -86,6 +86,12 @@ final class V650ScaleTests: XCTestCase {
             try FullBackupService.verifyDatabaseArchive(current)
             phase = "try FullBackupService.verifyDatabaseArchive(saved)"
             try FullBackupService.verifyDatabaseArchive(saved)
+            XCTAssertNotNil(BackupInfo.read(saved))
+            XCTAssertNotNil(BackupInfo.read(current))
+            for url in [saved,current] {
+                XCTAssertFalse(FileManager.default.fileExists(atPath:url.path+"-wal"))
+                XCTAssertFalse(FileManager.default.fileExists(atPath:url.path+"-shm"))
+            }
             phase = "try db.restore(from:saved)"
             try db.restore(from:saved)
             XCTAssertEqual(try db.highlights().map(\.text),["旧版原文"])
@@ -110,6 +116,7 @@ final class V650ScaleTests: XCTestCase {
             DROP TABLE nums;
             """)
         }
+        try db.writer.write { try AppDatabase.syncNoteKeys($0) }
         print("SCALE seed seconds",Date().timeIntervalSince(start))
         let t = Date()
         for _ in 0..<50 {
