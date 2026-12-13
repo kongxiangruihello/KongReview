@@ -115,3 +115,36 @@ final class V650ScaleTests: XCTestCase {
         print("SCALE linked note save ms",Date().timeIntervalSince(b)*1000)
     }
 }
+
+extension V650ScaleTests {
+    func testIndexBeforeAfterEditsAndLiteralQueries() async throws {
+        let db = try AppDatabase(DatabaseQueue())
+        var s = try db.save(Source(title:"論語集注"))
+        var h = try db.save(Highlight(sourceId:s.id,text:"<b>仁</b>者愛人",tags:["甲%_"]))
+        var card = Card(front:"經學史",back:"<i>孟子</i>")
+        card.sections = [CardSection(name:"經學",text:"正心誠意")]
+        try db.save(card)
+        _ = try db.createIdeaNote(title:"汉学",body:"儒家思想")
+        func verify() async throws {
+            for (term,kind) in [("仁",GlobalSearchKind.highlight),("爱人",.highlight),("论语集注",.highlight),
+                                ("甲%_",.highlight),("诚意",.card),("正心诚意",.card),("儒家思想",.note)] {
+                let result = try await db.globalSearch(query:term,kind:kind)
+                XCTAssertEqual(result.first?.total,1,term)
+            }
+        }
+        try await verify()
+        while try db.indexBatch() {}
+        try await verify()
+        h.text = "学而时习之"
+        s.title = "新书名"
+        try db.save(h)
+        try db.save(s)
+        for _ in 0..<2 {
+            let old = try await db.globalSearch(query:"论语集注",kind:.highlight)
+            let fresh = try await db.globalSearch(query:"新书名",kind:.highlight)
+            XCTAssertEqual(old.first?.total,0)
+            XCTAssertEqual(fresh.first?.total,1)
+            while try db.indexBatch() {}
+        }
+    }
+}

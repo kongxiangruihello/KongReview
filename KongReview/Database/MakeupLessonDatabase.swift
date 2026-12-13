@@ -131,8 +131,8 @@ extension AppDatabase {
                    kind: MakeupLessonQuestion.Kind, fallback: Int) -> [MakeupLessonQuestion] {
             guard plan?.skipped.contains(group.rawValue) != true else { return [] }
             let target = plan?.due[group.rawValue] ?? fallback
-            return ids.filter { !answered.contains($0) }.prefix(max(0, target - answered.count))
-                .map { MakeupLessonQuestion(kind: kind, id: $0) }
+            return Array(ids.lazy.filter { !answered.contains($0) }.prefix(max(0, target - answered.count))
+                .map { MakeupLessonQuestion(kind: kind, id: $0) })
         }
         var groups = [
             queue(cards, answered: testedCards, group: .cards, kind: .card,

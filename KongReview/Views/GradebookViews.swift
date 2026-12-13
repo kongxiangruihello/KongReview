@@ -177,7 +177,7 @@ struct GradebookReportSection: View {
                 ProgressView().frame(maxWidth: .infinity).padding(20)
             }
         }
-        .task(id: "\(window.key)|\(store.dailyCheckRevision)|\(store.reflectionRevision)|\(store.today)") { load() }
+        .task(id: "\(window.key)|\(store.dailyCheckRevision)|\(store.reflectionRevision)|\(store.today)") { await load() }
     }
 
     private var controls: some View {
@@ -199,10 +199,14 @@ struct GradebookReportSection: View {
         store.reflectionDate = Calendar.current.date(byAdding: period.component, value: n, to: window.start) ?? Date()
     }
 
-    private func load() {
-        let w = window
-        report = try? store.db.gradebookReport(w)
-        previous = try? store.db.gradebookReport(period.window(containing: w.previousStart))
+    private func load() async {
+        let w = window, prior = period.window(containing: w.previousStart), db = store.db
+        let values = await Task.detached(priority:.userInitiated) {
+            (try? db.gradebookReport(w), try? db.gradebookReport(prior))
+        }.value
+        guard !Task.isCancelled else { return }
+        report = values.0
+        previous = values.1
         let saved = (try? store.db.gradebookRemark(w.key)) ?? ""
         remark = saved; savedRemark = saved
         legacy = try? store.db.progressValue(GrowthReflection.self, key: w.key)
@@ -321,7 +325,10 @@ struct GradebookMonthSection: View {
             }
         }
         .task(id: "\(Calendar.current.component(.month, from: month))|\(Calendar.current.component(.year, from: month))|\(store.dailyCheckRevision)|\(store.today)") {
-            rows = (try? store.db.gradebookMonth(containing: month)) ?? []
+            let month = self.month
+            let db = store.db
+            let result = await Task.detached(priority:.userInitiated) { try? db.gradebookMonth(containing: month) }.value
+            if !Task.isCancelled { rows = result ?? [] }
         }
     }
 
@@ -448,7 +455,9 @@ struct MasteryTrendSection: View {
                 .font(.system(size: 12).monospacedDigit()).foregroundStyle(ReviewPalette.sub)
             }
         }
-        .task(id: "\(store.dailyCheckRevision)|\(store.today)") { weeks = (try? store.db.masteryTrend()) ?? [] }
+        .task(id: "\(store.dailyCheckRevision)|\(store.today)") { let db = store.db
+            let result = await Task.detached(priority:.userInitiated) { try? db.masteryTrend() }.value
+            if !Task.isCancelled { weeks = result ?? [] } }
     }
 }
 
@@ -481,7 +490,9 @@ struct WeakItemsSection: View {
                 }
             }
         }
-        .task(id: "\(store.dailyCheckRevision)|\(store.revision)|\(store.today)") { items = (try? store.db.weakItems()) ?? [:] }
+        .task(id: "\(store.dailyCheckRevision)|\(store.revision)|\(store.today)") { let db = store.db
+            let result = await Task.detached(priority:.userInitiated) { try? db.weakItems() }.value
+            if !Task.isCancelled { items = result ?? [:] } }
     }
 
     private func row(_ w: WeakItem) -> some View {
@@ -565,7 +576,9 @@ struct OverconfidentSection: View {
                 }
             }
         }
-        .task(id: "\(store.dailyCheckRevision)|\(store.revision)|\(store.today)") { items = (try? store.db.overconfidentItems()) ?? [] }
+        .task(id: "\(store.dailyCheckRevision)|\(store.revision)|\(store.today)") { let db = store.db
+            let result = await Task.detached(priority:.userInitiated) { try? db.overconfidentItems() }.value
+            if !Task.isCancelled { items = result ?? [] } }
     }
 
     private func row(_ w: OverconfidentItem) -> some View {

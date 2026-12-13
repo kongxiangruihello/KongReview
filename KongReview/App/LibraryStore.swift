@@ -48,6 +48,22 @@ enum SidebarItem: Hashable {
 final class LibraryStore {
     let db: AppDatabase
     let usesBackgroundStatistics: Bool
+    @ObservationIgnored private var indexing: Task<Void,Never>?
+    func scheduleSearchIndex() {
+        guard usesBackgroundStatistics else { return }
+        indexing?.cancel()
+        let db = self.db
+        indexing = Task.detached(priority:.utility) {
+            do {
+                try await Task.sleep(for:.milliseconds(450))
+                while !Task.isCancelled {
+                    if let free = SafeStorage.capacity(SafeStorage.directory), free < 512 * 1024 * 1024 { break }
+                    guard try db.indexBatch() else { break }
+                    try await Task.sleep(for:.milliseconds(8))
+                }
+            } catch is CancellationError {} catch { AppLog.write("搜索索引延后更新：\(error.localizedDescription)") }
+        }
+    }
     @ObservationIgnored var derivedRefreshTask: Task<Void, Never>?
     @ObservationIgnored var derivedRefreshGeneration = 0
     @ObservationIgnored var derivedPendingKey: String?
@@ -301,7 +317,7 @@ final class LibraryStore {
     var savingSearchName: String?
 
     /// 每次写入后递增，列表视图据此重新查询
-    private(set) var revision = 0
+    private(set) var revision = 0 { didSet { scheduleSearchIndex() } }
     var journeyRevision = 0
     var journeyNavigation = JourneyNavigation()
 
@@ -325,13 +341,15 @@ final class LibraryStore {
         reload()
     }
 
+    @ObservationIgnored var examCache: (day:String, ids:[Int64], rows:[Highlight])?
     func reload() {
+        examCache = nil
         do {
             sources = try db.allSources()
             highlightCounts = try db.highlightCounts()
             sortSources()
-            tags = try db.allTags()
             tagCountMap = try db.tagCounts()
+            tags = tagCountMap.keys.sorted()
             tagTree = TagNode.tree(tagCountMap)
             trashCount = try db.trashCount()
             articleCount = try db.articleCount()
@@ -380,8 +398,52 @@ final class LibraryStore {
         }
     }
 
+    // Single-row writes update the sidebar in place. Bulk imports still rebuild it.
     func save(_ highlight: Highlight) {
-        perform { try db.save(highlight) }
+        guard !fullBackupBusy else { return }
+        do {
+            let before = try highlight.id.flatMap { try db.highlights(ids:[$0]).first }
+            let saved = try db.save(highlight)
+            if saved.isDeleted || (before == nil && highlight.id != nil) { reload(); return }
+            applyHighlightChange(before,saved)
+        } catch { report(error) }
+    }
+
+    private func applyHighlightChange(_ before: Highlight?, _ saved: Highlight, refresh: Bool = true) {
+        examCache = nil
+        let old = before.flatMap { $0.isDiscarded || $0.isDeleted ? nil : $0 }
+        let new: Highlight? = saved.isDiscarded || saved.isDeleted ? nil : saved
+        if old?.sourceId != new?.sourceId {
+            if let id = old?.sourceId {
+                let count = (highlightCounts[id] ?? 1) - 1
+                highlightCounts[id] = count > 0 ? count : nil
+            }
+            if let id = new?.sourceId { highlightCounts[id,default:0] += 1 }
+            if sourceSort == .count { sortSources() }
+        }
+        if old?.tags != new?.tags {
+            for t in old?.tags ?? [] {
+                let count = (tagCountMap[t] ?? 1) - 1
+                tagCountMap[t] = count > 0 ? count : nil
+            }
+            for t in new?.tags ?? [] { tagCountMap[t,default:0] += 1 }
+            tags = tagCountMap.keys.sorted()
+            tagTree = TagNode.tree(tagCountMap)
+        }
+        if before?.text != saved.text || before?.note != saved.note || before?.tags != saved.tags ||
+           before?.isDiscarded != saved.isDiscarded || before?.sourceId != saved.sourceId {
+            scheduleRelatedRebuild()
+            scheduleObsidianSync()
+            refreshRevisit()
+        }
+        revision += 1
+        if refresh { refreshDerived() }
+        onReload?()
+    }
+
+    func markExamHighlight(_ old: Highlight, updated: Highlight) throws {
+        let saved = try db.save(updated)
+        applyHighlightChange(old,saved,refresh:false)
     }
 
     func save(_ source: Source) {
@@ -1640,7 +1702,7 @@ final class LibraryStore {
             return false
         }
         var ok = false
-        perform {
+        do {
             var h = draft.highlight
             h.tags = TagParser.parse(draft.tagsText)
             h.text = h.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1657,7 +1719,8 @@ final class LibraryStore {
                 )
                 h.sourceId = s.id
             }
-            let previousNote = try h.id.flatMap { try db.highlights(ids: [$0]).first?.note }
+            let previous = try h.id.flatMap { try db.highlights(ids: [$0]).first }
+            let previousNote = previous?.note
             let saved = try db.save(h)
             // 3.15：新写或改写了按语，记一笔“写按语”，计入个人成长（回顾中写按语原本就会记录）
             if let note = saved.note, !note.isEmpty, note != previousNote {
@@ -1668,8 +1731,10 @@ final class LibraryStore {
                 let valid = Set(editions(for: saved.sourceId).compactMap(\.id))
                 try db.setEditionPages(id, draft.editionPages.filter { valid.contains($0.key) })
             }
+            if !title.isEmpty || saved.isDeleted || (previous == nil && h.id != nil) { reload() }
+            else { applyHighlightChange(previous,saved) }
             ok = true
-        }
+        } catch { report(error); reload() }
         return ok
     }
 }

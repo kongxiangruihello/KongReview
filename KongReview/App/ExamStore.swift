@@ -138,7 +138,13 @@ extension LibraryStore {
         if let record = try? todayReviewSession(now: now) {
             let ids = record.regularIds + record.masteryIds
             let rest = Array(ids.dropFirst(min(ids.count, max(0, record.position))))
-            let found = (try? db.highlights(ids: rest)) ?? []
+            let found: [Highlight]
+            if usesBackgroundStatistics, let cache = examCache, cache.day == record.day, cache.ids == rest {
+                found = cache.rows
+            } else {
+                found = (try? db.highlights(ids: rest)) ?? []
+                if rest.count <= 100, found.count == rest.count { examCache = (record.day,rest,found) }
+            }
             let byID = Dictionary(found.compactMap { h in h.id.map { ($0, h) } }, uniquingKeysWith: { a, _ in a })
             // 6.3.4：今天在别处弃置了的不再出题（与课末再练一致）
             paper.highlights = rest.compactMap { byID[$0] }.filter { $0.deletedAt == nil && !$0.isDiscarded }
@@ -204,7 +210,8 @@ extension LibraryStore {
         let kind: ReviewEvent.Kind = action == .favorite ? .favorite : action == .discard ? .discard : .keep
         logReview(kind, highlightId: id)
         let scheduler = ReviewScheduler(config: .init(dailyCount: 10, masteryLimit: 0))
-        save(scheduler.apply(action, to: h, now: now))
+        do { try markExamHighlight(h,updated:scheduler.apply(action,to:h,now:now)) }
+        catch { report(error); return }
         advanceTodayReview(past: id, now: now)
     }
 

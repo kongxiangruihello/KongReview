@@ -182,19 +182,21 @@ extension AppDatabase {
             guard let first = checked.min() else { return s }
             s.current = Self.currentStreak(checked: checked, todayChecked: s.todayChecked, now: now, rest: rest)
             // 最长连续：从第一次打卡到今天（今天没打不算断）
+            let firstDate = Self.bounds(day:first).0
             var run = 0, d = first
             var i = 0
             while d <= s.today {
                 if s.days[d] != nil { run += 1; s.longest = max(s.longest, run) }
                 else if !rest(d) && d != s.today { run = 0 }
                 i += 1
-                d = Self.revisitDay(Self.bounds(day: first).0, plus: i)
+                d = Self.revisitDay(firstDate, plus: i)
             }
             // 中断：连续为 0 时，最后一次打卡之后第一个没打卡、也不是休息日的日子
             if s.current == 0, let last = s.days.keys.filter({ $0 < s.today }).max() {
+                let lastDate = Self.bounds(day:last).0
                 var j = 1
-                var missed = Self.revisitDay(Self.bounds(day: last).0, plus: j)
-                while missed < s.today && rest(missed) { j += 1; missed = Self.revisitDay(Self.bounds(day: last).0, plus: j) }
+                var missed = Self.revisitDay(lastDate, plus: j)
+                while missed < s.today && rest(missed) { j += 1; missed = Self.revisitDay(lastDate, plus: j) }
                 let recorded = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM streak_break WHERE day = ?", arguments: [missed]) ?? 0
                 if missed < s.today, missed >= key(-7), recorded == 0 { s.brokenOn = missed }
             }

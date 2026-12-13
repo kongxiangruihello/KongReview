@@ -89,9 +89,17 @@ struct ExamView: View {
             if let q = current, let fresh = store.examRefreshed(q), fresh != q { current = fresh }
         }
         .task(id: "\(store.dailyCheckRevision)|\(store.revisitRevision)") {
-            tally = (try? store.db.examTally()) ?? MasteryTally()
-            backlog = store.examBacklog()
-            organize = (try? store.db.blocksToOrganize()) ?? []
+            let db = store.db, now = Date(), fresh = ExamFresh.perDay() > 0
+            let data = await Task.detached(priority:.utility) {
+                let count = (try? db.examRetestBacklog(now:now)) ?? 0
+                let newCount = fresh ? ((try? db.examFreshBacklog(now:now)) ?? 0) : 0
+                return ((try? db.examTally(now:now)) ?? MasteryTally(), count, newCount,
+                        (try? db.blocksToOrganize()) ?? [])
+            }.value
+            guard !Task.isCancelled else { return }
+            tally = data.0
+            backlog = (data.1,data.2)
+            organize = data.3
         }
     }
 

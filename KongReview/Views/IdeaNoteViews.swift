@@ -396,7 +396,7 @@ struct IdeaNoteComposerSheet: View {
                 .frame(minHeight: 200)
                 .task(id: query) {
                     try? await Task.sleep(nanoseconds: 200_000_000)
-                    candidates = Array(((try? await store.db.ideaNoteSummaries(query: query)) ?? []).prefix(50))
+                    candidates = Array(((try? await store.db.ideaNoteSummaries(query: query,limit:50)) ?? []).prefix(50))
                 }
             } else {
                 TextField("题目：一句话的观点（如“乾嘉考据并非一味反理学”）", text: $composer.title)

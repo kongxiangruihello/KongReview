@@ -71,14 +71,23 @@ extension AppDatabase {
             db.add(function: Self.globalSearchPlainFunction)
             let term = ChineseFold.fold(text)
             let pattern = SearchQuery.likePattern(term)
+            let indexed = try db.tableExists("kr_pending") && !term.contains("\u{1f}") && !term.contains("\0") && term.utf8.count < 4096
             return try kinds.map { kind in
-                let query = Self.globalSearchSQL(kind)
+                try Task.checkCancellation()
+                var query = Self.globalSearchSQL(kind)
+                var countArgs = ["pattern":pattern]
+                if indexed {
+                    let (filter,needle) = Self.indexedFilter(kind,term:term,original:query.filter)
+                    query.filter = filter
+                    countArgs["needle"] = needle
+                }
                 var args: [String: (any DatabaseValueConvertible)?] = [
                     "pattern": pattern, "limit": size, "offset": start
                 ]
+                if indexed { args["needle"] = countArgs["needle"] }
                 if query.select.contains(":term") { args["term"] = term }
                 let total = try Int.fetchOne(db, sql: "SELECT COUNT(*) " + query.from + query.filter,
-                                            arguments: StatementArguments(["pattern": pattern])) ?? 0
+                                            arguments: StatementArguments(countArgs)) ?? 0
                 let rows = try Row.fetchAll(db, sql: query.select + query.from + query.filter
                     + query.order + " LIMIT :limit OFFSET :offset", arguments: StatementArguments(args))
                 let hits = rows.map { row in

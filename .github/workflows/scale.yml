@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: kr-verify-650
+  group: kr-index-650
   cancel-in-progress: true
 jobs:
   mac:

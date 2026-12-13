@@ -495,6 +495,7 @@ final class AppDatabase {
             try AppDatabase.installNotesMerge(in: db)
         }
         m.registerMigration("v31-scale") { db in try AppDatabase.installScale(db) }
+        m.registerMigration("v32-search") { db in try AppDatabase.installSearch(db) }
         return m
     }
 }
