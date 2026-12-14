@@ -16,6 +16,7 @@ struct ExamView: View {
     @State private var turn = 0
     /// 6.3.4：还在等的补考与新录
     @State private var backlog: (retests: Int, fresh: Int) = (0, 0)
+    @State private var preparationFailed = false
     @State private var loadedSession: String?
     private var loaded: Bool { loadedSession != nil }
     private static let workAnchor = "exam-current-work"
@@ -48,7 +49,9 @@ struct ExamView: View {
                 CheckinStatusStrip()
                 StreakBreakPrompt()
                 Group {
-                    if !loaded {
+                    if preparationFailed {
+                        Button("重新准备日课") { next() }
+                    } else if !loaded {
                         ProgressView().frame(maxWidth: .infinity).padding(40)
                     } else if let q = current {
                         questionView(q).id(q.key)
@@ -73,7 +76,21 @@ struct ExamView: View {
         .navigationTitle("今日日课")
         .task(id: "\(session)|\(store.examResumeRequested)") {
             if loadedSession != session || (store.examResumeRequested && current == nil) {
+                preparationFailed = false
+                let start = ProcessInfo.processInfo.systemUptime
+                do {
+                    try await store.prepareTodayReviewSession()
+                    try Task.checkCancellation()
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    preparationFailed = true
+                    store.report(error)
+                    return
+                }
                 load()
+                store.lastPaperMilliseconds = (ProcessInfo.processInfo.systemUptime - start) * 1000
                 loadedSession = session
             }
             guard store.examResumeRequested else { return }
@@ -106,9 +123,7 @@ struct ExamView: View {
     // MARK: 组卷
 
     private func load() {
-        let start = ProcessInfo.processInfo.systemUptime
         paper = store.examPaper()
-        store.lastPaperMilliseconds = (ProcessInfo.processInfo.systemUptime - start) * 1000
         if let pick = ExamRotation.next(turn: turn, available: paper.available) {
             current = paper.question(pick.kind, day: Date())
             turn = pick.turn

@@ -86,10 +86,52 @@ extension AppDatabase {
                 ]
                 if indexed { args["needle"] = countArgs["needle"] }
                 if query.select.contains(":term") { args["term"] = term }
-                let total = try Int.fetchOne(db, sql: "SELECT COUNT(*) " + query.from + query.filter,
-                                            arguments: StatementArguments(countArgs)) ?? 0
-                let rows = try Row.fetchAll(db, sql: query.select + query.from + query.filter
-                    + query.order + " LIMIT :limit OFFSET :offset", arguments: StatementArguments(args))
+                // 一、二字搜索不能用三元索引。索引已追平时顺序计数，避免先把所有命中
+                // 写进临时表。直接用同一读事务中的原表判断删除状态。
+                var shortSearch = false
+                if indexed, term.unicodeScalars.count < 3, [.highlight, .card, .note].contains(kind) {
+                    shortSearch = try Int.fetchOne(db, sql: "SELECT 1 FROM kr_pending WHERE kind=? LIMIT 1",
+                                                  arguments: [kind.rawValue]) == nil
+                }
+                let total: Int
+                if shortSearch {
+                    total = try Int.fetchOne(db, sql: """
+                        SELECT COUNT(*) FROM \(kind.indexName) f CROSS JOIN \(kind.searchTable) x
+                        ON x.id=f.rowid WHERE instr(f.body,?)>0 AND x.deletedAt IS NULL
+                        """, arguments: [term]) ?? 0
+                } else {
+                    total = try Int.fetchOne(db, sql: "SELECT COUNT(*) " + query.from + query.filter,
+                                             arguments: StatementArguments(countArgs)) ?? 0
+                }
+                guard start < total else {
+                    return GlobalSearchPage(kind: kind, items: [], total: total, offset: start)
+                }
+                try Task.checkCancellation()
+                func page(_ filter: String) throws -> [Row] {
+                    var params = args
+                    if !query.select.contains(":pattern") && !filter.contains(":pattern") {
+                        params.removeValue(forKey: "pattern")
+                    }
+                    return try Row.fetchAll(db, sql: query.select + query.from + filter
+                        + query.order + " LIMIT :limit OFFSET :offset", arguments: StatementArguments(params))
+                }
+                var rows: [Row] = []
+                // 高频词的前几页通常完全包含在最近 512 条中。排序和 id 次序与完整查询
+                // 一致，只有足够填满目标页才可采纳，否则按原条件查完整索引。
+                if shortSearch, total >= 512, start <= 512 - size {
+                    let alias = kind.searchAlias
+                    rows = try page("""
+                         WHERE \(alias).id IN (
+                           SELECT rowid FROM \(kind.indexName) WHERE rowid IN (
+                             SELECT \(alias).id FROM \(kind.searchTable) \(alias)
+                             WHERE \(alias).deletedAt IS NULL \(query.order) LIMIT 512
+                           ) AND instr(body,:needle)>0)
+                        """)
+                }
+                if rows.count < min(size, total - start) {
+                    try Task.checkCancellation()
+                    rows = try page(query.filter)
+                }
                 let hits = rows.map { row in
                     GlobalSearchHit(target: GlobalSearchTarget(kind: kind, recordID: row["id"]),
                         title: Self.searchPreview(row["title"] ?? "", maximum: 100),

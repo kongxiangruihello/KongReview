@@ -82,34 +82,78 @@ extension LibraryStore {
         examResumeRequested = true
     }
 
-    /// 今天的摘录：沿用当天已抽好的一组（今日回顾的同一组与进度）；还没抽就按每天的加权抽样抽一组，
-    /// 忘了的摘录（补考）排在最前、占每日条数的名额
+    private static var dailyHighlightCount: Int {
+        max(0, UserDefaults.standard.object(forKey: SettingsKeys.dailyCount) as? Int ?? 10)
+    }
+
+    private static func savedSession(_ now: Date) -> ReviewSessionRecord? {
+        let saved = ReviewSessionRecord.load(key: ReviewSessionRecord.key(theme: nil))
+        return saved?.day == ReviewSessionRecord.dayString(now) ? saved : nil
+    }
+
+    /// 今日回顾、日课、限时计划共用。后台只读，提交时以已经保存的进度为准。
+    func prepareTodayReviewSession() async throws {
+        while true {
+            try Task.checkCancellation()
+            let now = Date()
+            if Self.savedSession(now) != nil { return }
+            let generation = revision, focus = learningFocus, count = Self.dailyHighlightCount
+            let freshCount = ExamFresh.perDay()
+            let db = self.db
+            let worker = Task.detached(priority: .userInitiated) {
+                try Self.makeReviewSession(db: db, now: now, focus: focus, dailyCount: count, freshCount: freshCount)
+            }
+            let result = try await withTaskCancellationHandler {
+                try await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            try Task.checkCancellation()
+            guard generation == revision, focus == learningFocus, count == Self.dailyHighlightCount,
+                  freshCount == ExamFresh.perDay(), result.record.day == ReviewSessionRecord.dayString(Date()) else { continue }
+            if Self.savedSession(now) == nil { Self.saveSession(result) }
+            return
+        }
+    }
+
     func todayReviewSession(now: Date = Date()) throws -> ReviewSessionRecord {
-        let key = ReviewSessionRecord.key(theme: nil)
+        if let saved = Self.savedSession(now) { return saved }
+        let result = try Self.makeReviewSession(db: db, now: now, focus: learningFocus,
+                                                dailyCount: Self.dailyHighlightCount, freshCount: ExamFresh.perDay())
+        Self.saveSession(result)
+        return result.record
+    }
+
+    private static func saveSession(_ result: (record: ReviewSessionRecord, fresh: ExamFresh.Session)) {
+        result.fresh.save()
+        result.record.save(key: ReviewSessionRecord.key(theme: nil))
+    }
+
+    nonisolated private static func makeReviewSession(db: AppDatabase, now: Date, focus: LearningFocus?,
+                                                     dailyCount: Int, freshCount: Int) throws
+        -> (record: ReviewSessionRecord, fresh: ExamFresh.Session) {
+        try Task.checkCancellation()
         let today = ReviewSessionRecord.dayString(now)
-        if let saved = ReviewSessionRecord.load(key: key), saved.day == today { return saved }
-        let dailyCount = max(0, UserDefaults.standard.object(forKey: SettingsKeys.dailyCount) as? Int ?? 10)
-        let bias = (try? db.reviewBias(focus: learningFocus)) ?? ReviewBias()
+        let bias = (try? db.reviewBias(focus: focus)) ?? ReviewBias()
         // 6.3.4：补考、新录、卡片屡错的摘录三类排在最前的，合计至多占每日条数的一半，其余留给平常的加权抽样
         let priorityRoom = Self.examPriorityCap(dailyCount)
         // 三个优先队列的 SQL 已排除弃置与删除的摘录。
         let retests = try Array(db.examRetestHighlightIDs(now: now, limit: min(priorityRoom, AppDatabase.examRetestPerDay) + 20)
             .prefix(min(priorityRoom, AppDatabase.examRetestPerDay)))
         // 6.0.8：新录的摘录排在补考之后（录进来的第二天起第 1 次，隔两天第 2 次）
-        let freshRoom = min(ExamFresh.perDay(), max(0, priorityRoom - retests.count))
+        let freshRoom = min(freshCount, max(0, priorityRoom - retests.count))
         let fresh = ((try? db.examFreshCandidates(now: now, limit: freshRoom + retests.count + 20)) ?? [])
             .filter { !retests.contains($0.id) }.prefix(freshRoom)
         let early = Set(retests + fresh.map(\.id))
         let refresh = bias.refresh.filter { !early.contains($0.id) }
             .prefix(max(0, priorityRoom - early.count))
         let first = retests + fresh.map(\.id) + refresh.map { $0.id }
-        ExamFresh.Session(day: today, rounds: Dictionary(fresh.map { ($0.id, $0.round) }, uniquingKeysWith: { a, _ in a }),
-                          priority: first.count).save()
+        let session = ExamFresh.Session(day: today, rounds: Dictionary(fresh.map { ($0.id, $0.round) }, uniquingKeysWith: { a, _ in a }),
+                          priority: first.count)
         let regular = try db.drawExamIDs(now:now,count:max(0,dailyCount-first.count),
                                          excluding:Set(first),multipliers:bias.multipliers)
         let record = ReviewSessionRecord(day: today, regularIds: Array((first + regular).prefix(max(dailyCount, first.count))), masteryIds: [], position: 0)
-        record.save(key: key)
-        return record
+        return (record, session)
     }
 
     /// 6.0.8：这条摘录今天是不是新录的第几次考（不是新录为 nil）

@@ -86,7 +86,7 @@ extension AppDatabase {
             var rng = SeededGenerator.forDay(now)
             var weights: [Int64:Double] = [:]
             let sources = try Row.fetchCursor(db, sql:"SELECT id,reviewWeight FROM source")
-            while let s = try sources.next() { weights[s["id"]] = s["reviewWeight"] }
+            while let s = try sources.next() { weights[s[0]] = s[1] }
             let rows = try Row.fetchCursor(db, sql:"""
                 SELECT id,sourceId,isFavorite,frequency,lastSurfacedAt FROM highlight
                 WHERE isDiscarded=0 AND deletedAt IS NULL ORDER BY createdAt DESC,id DESC
@@ -95,14 +95,16 @@ extension AppDatabase {
             // tie order. A two-batch buffer bounds memory even for a very large library.
             var best: [(id:Int64,score:Double)] = []
             var floor = -Double.infinity
-            let epoch = Date(timeIntervalSince1970: 0)
+            // 列序与上方 SELECT 对应，避免逐条查列名、构造整条摘录。
+            var scanned = 0
             while let r = try rows.next() {
-                let id: Int64 = r["id"]
+                if scanned % 1024 == 0 { try Task.checkCancellation() }
+                scanned += 1
+                let id: Int64 = r[0]
                 if excluding.contains(id) { continue }
-                var h = Highlight(id:id, sourceId:r["sourceId"], text:"", isFavorite:r["isFavorite"],
-                                  lastSurfacedAt:r["lastSurfacedAt"], createdAt:epoch, updatedAt:epoch)
-                h.frequency = r["frequency"]
-                var w = scheduler.weight(of:h,sourceWeight:h.sourceId.flatMap { weights[$0] } ?? 1,now:now)
+                let sourceID: Int64? = r[1]
+                var w = scheduler.weight(isFavorite:r[2], frequency:r[3], lastSurfacedAt:r[4],
+                                         sourceWeight:sourceID.flatMap { weights[$0] } ?? 1, now:now)
                 guard w > 0 else { continue }
                 if let m = multipliers[id] { w = max(scheduler.config.minimumWeight,w*m) }
                 let score = Foundation.log(Double.random(in:Double.leastNonzeroMagnitude..<1,using:&rng)) / w

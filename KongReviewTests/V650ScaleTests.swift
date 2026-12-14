@@ -227,3 +227,82 @@ extension V650ScaleTests {
         XCTAssertThrowsError(try SafeStorage.verify(bad))
     }
 }
+
+extension V650ScaleTests {
+    func testShortSearchRecentPageAndOlderMatches() async throws {
+        let db = try AppDatabase(DatabaseQueue())
+        try await db.writer.write { d in
+            try d.execute(sql: """
+                CREATE TEMP TABLE sample(n INTEGER PRIMARY KEY);
+                INSERT INTO sample WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<1200) SELECT i FROM seq;
+                INSERT INTO highlight(text,createdAt,updatedAt)
+                  SELECT CASE WHEN n<=600 THEN '學術仁' ELSE '學術' END,'2026-01-01','2026-01-01' FROM sample;
+                INSERT INTO card(front,back,state,due,createdAt,updatedAt)
+                  SELECT '學術','答案','review','2026-01-01','2026-01-01','2026-01-01' FROM sample;
+                INSERT INTO idea_note(title,body,createdAt,updatedAt)
+                  SELECT '观点'||n,'學術','2026-01-01','2026-01-01' FROM sample;
+                DROP TABLE sample;
+                """)
+        }
+        while try db.indexBatch() {}
+        try await db.writer.write { d in
+            for table in ["highlight","card","idea_note"] {
+                try d.execute(sql: "UPDATE " + table + " SET deletedAt='2026-01-02' WHERE id=1199")
+            }
+        }
+        for kind in [GlobalSearchKind.highlight, .card, .note] {
+            for offset in [0,20,500,512,1198,1199,2000] {
+                let page = try await db.globalSearch(query:"学术",kind:kind,offset:offset)
+                XCTAssertEqual(page.first?.total,1199)
+                let ids = (1...1200).reversed().filter { $0 != 1199 }.dropFirst(offset).prefix(20).map { Int64($0) }
+                XCTAssertEqual(page.first?.items.map { $0.target.recordID },ids)
+            }
+        }
+        let old = try await db.globalSearch(query:"仁",kind:.highlight)
+        XCTAssertEqual(old.first?.total,600)
+        XCTAssertEqual(old.first?.items.first?.target.recordID,600)
+        try await db.writer.write { d in
+            try d.execute(sql:"UPDATE highlight SET text='仁' WHERE id=1200")
+        }
+        for _ in 0..<2 {
+            let latest = try await db.globalSearch(query:"仁",kind:.highlight)
+            XCTAssertEqual(latest.first?.total,601)
+            XCTAssertEqual(latest.first?.items.first?.target.recordID,1200)
+            let fewer = try await db.globalSearch(query:"学术",kind:.highlight)
+            XCTAssertEqual(fewer.first?.total,1198)
+            XCTAssertEqual(fewer.first?.items.first?.target.recordID,1198)
+            while try db.indexBatch() {}
+        }
+    }
+
+    @MainActor
+    func testBackgroundSessionCancellationAndResume() async throws {
+        let defaults = UserDefaults.standard
+        let key = ReviewSessionRecord.key(theme:nil)
+        let keys = [key, ExamFresh.sessionKey, ExamFresh.perDayKey, SettingsKeys.dailyCount, ExamSettings.minutesKey]
+        let before = keys.map { defaults.object(forKey:$0) }
+        defer { for (k,v) in zip(keys,before) { defaults.set(v,forKey:k) } }
+        for k in keys { defaults.removeObject(forKey:k) }
+        defaults.set(3,forKey:SettingsKeys.dailyCount)
+        let db = try AppDatabase(DatabaseQueue())
+        for i in 1...10 { try db.save(Highlight(text:"学而\(i)")) }
+        let store = LibraryStore(db:db)
+        let cancelled = Task { try await store.prepareTodayReviewSession() }
+        cancelled.cancel()
+        do { try await cancelled.value; XCTFail("已取消的任务不能保存日课") }
+        catch is CancellationError {}
+        XCTAssertNil(ReviewSessionRecord.load(key:key))
+        XCTAssertNil(ExamFresh.Session.load())
+        async let first: Void = store.prepareTodayReviewSession()
+        async let second: Void = store.prepareTodayReviewSession()
+        _ = try await (first,second)
+        var saved = try XCTUnwrap(ReviewSessionRecord.load(key:key))
+        XCTAssertEqual(saved.regularIds.count,3)
+        XCTAssertEqual(saved.day,ExamFresh.Session.load()?.day)
+        saved.position = 2
+        saved.save(key:key)
+        try await store.prepareTodayReviewSession()
+        XCTAssertEqual(try store.todayReviewSession().position,2)
+        XCTAssertEqual(store.examPaper().highlights.compactMap(\.id), Array(saved.regularIds.suffix(1)))
+    }
+}

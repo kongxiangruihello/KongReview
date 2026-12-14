@@ -37,6 +37,24 @@ extension LibraryStore {
     /// 重算今日检查。今天的学习统计还没算出来（或正在重算、或还是昨天的）时只显示、不定应做数，免得把 0 或昨天的数当成今天的应做。
     func refreshDailyCheck() {
         let snapshot = derivedDayKey == ReminderPlan.dayKey(Date()) && !derivedIsLoading
+        // 限时计划需要当天的抽题结果。首次准备期间不把临时题数记入打卡表。
+        if usesBackgroundStatistics, snapshot, ExamSettings.minutes() > 0,
+           ReviewSessionRecord.load(key: ReviewSessionRecord.key(theme: nil))?.day != ReminderPlan.dayKey(Date()) {
+            guard !preparingTimedSession else { return }
+            preparingTimedSession = true
+            Task { [weak self] in
+                guard let self else { return }
+                defer { self.preparingTimedSession = false }
+                do {
+                    try await self.prepareTodayReviewSession()
+                    self.refreshDailyCheck()
+                } catch is CancellationError {
+                } catch {
+                    self.report(error)
+                }
+            }
+            return
+        }
         refreshAnnotate()
         // 6.0.7：设了每天考多久，应做按分到的题数随时重定
         let resnapshot: Set<DailyCheckGroup> = ExamSettings.minutes() > 0 ? [.review, .cards, .revisit] : []

@@ -11,6 +11,8 @@ struct DailyReviewView: View {
     @Environment(LibraryStore.self) private var store
     @AppStorage(SettingsKeys.dailyCount) private var dailyCount = 10
 
+    @State private var preparing = false
+    @State private var preparationFailed = false
     private var state: ReviewState { store.review }
 
     /// 记忆卡已独立成“记忆卡”页（仿 Anki），回顾里不再混入
@@ -24,7 +26,11 @@ struct DailyReviewView: View {
     var body: some View {
         VStack(spacing: 0) {
             topBar
-            if state.cards.isEmpty && state.theme == nil && store.todayReviewIsComplete {
+            if preparing {
+                ProgressView("正在准备回顾…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if preparationFailed {
+                Button("重新准备回顾") { state.sessionToken += 1 }
+            } else if state.cards.isEmpty && state.theme == nil && store.todayReviewIsComplete {
                 finished
             } else if state.cards.isEmpty {
                 ContentUnavailableView(
@@ -76,7 +82,26 @@ struct DailyReviewView: View {
         }
         .background(ReviewPalette.page)
         .navigationTitle(scopeTitle)
-        .task(id: (state.theme ?? "") + "|" + store.today + "|\(state.sessionToken)") { loadSession(forceNew: false) }
+        .task(id: (state.theme ?? "") + "|" + store.today + "|\(state.sessionToken)") {
+            preparationFailed = false
+            preparing = state.theme == nil
+            if preparing {
+                do {
+                    try await store.prepareTodayReviewSession()
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    preparing = false
+                    preparationFailed = true
+                    store.report(error)
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+            preparing = false
+            loadSession(forceNew: false)
+        }
         .onChange(of: store.revision) { refreshCards() }
         .onChange(of: state.position) { persist(); resumeEditorForCurrentCard() }
         .onDisappear { state.leaveCurrentEditor() }
@@ -817,8 +842,6 @@ struct DailyReviewView: View {
                 ?? chapterScope.map { try store.db.sourceChapterHighlights($0.id, chapter: $0.chapter) }
             let notebookIDs = try ReviewScope.notebookID(state.theme).map { try store.db.notebookHighlights($0).compactMap(\.id) }
                 ?? bookHighlights?.compactMap(\.id)
-            // 6.0.3：全库当天这一组与今日试卷共用（补考的摘录排在最前）
-            if !forceNew, state.theme == nil { _ = try? store.todayReviewSession() }
             if !forceNew,
                let saved = ReviewSessionRecord.load(key: key),
                saved.day == today,

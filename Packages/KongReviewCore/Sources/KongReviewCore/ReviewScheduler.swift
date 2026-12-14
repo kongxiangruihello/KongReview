@@ -115,16 +115,24 @@ public struct ReviewScheduler: Sendable {
 
     /// 单条摘录在普通回顾中的权重
     public func weight(of highlight: Highlight, sourceWeight: Double, now: Date) -> Double {
-        guard !highlight.isDiscarded, !highlight.isDeleted, sourceWeight > 0 else { return 0 }
+        guard !highlight.isDiscarded, !highlight.isDeleted else { return 0 }
+        return weight(isFavorite: highlight.isFavorite, frequency: highlight.frequency,
+                      lastSurfacedAt: highlight.lastSurfacedAt, sourceWeight: sourceWeight, now: now)
+    }
+
+    /// 大库顺序扫描只需三个排程字段，调用方已排除弃置和删除的摘录。
+    public func weight(isFavorite: Bool, frequency: Int?, lastSurfacedAt: Date?,
+                       sourceWeight: Double, now: Date) -> Double {
+        guard sourceWeight > 0 else { return 0 }
         var w = sourceWeight
-        if highlight.isFavorite { w *= config.favoriteBoost }
+        if isFavorite { w *= config.favoriteBoost }
         // 单条摘录的频率：多出现 ×2.5，少出现 ×0.35
-        switch highlight.frequency ?? 0 {
+        switch frequency ?? 0 {
         case 1...: w *= 2.5
         case ..<0: w *= 0.35
         default: break
         }
-        if let last = highlight.lastSurfacedAt {
+        if let last = lastSurfacedAt {
             let days = daysBetween(last, now)
             // 刚出现时接近 0，经过一个恢复半衰期回到 0.5，之后逐渐趋近 1
             let recovery = 1 - pow(0.5, days / config.resurfaceRecoveryHalfLifeDays)

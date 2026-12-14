@@ -342,6 +342,7 @@ final class LibraryStore {
         reload()
     }
 
+    @ObservationIgnored var preparingTimedSession = false
     @ObservationIgnored var examCache: (day:String, ids:[Int64], rows:[Highlight])?
     func reload() {
         examCache = nil
