@@ -2,7 +2,7 @@ name: KongReview scale validation
 on:
   workflow_dispatch:
   push:
-    branches: ['optimize/kr-650', 'optimize/kr-660']
+    branches: ['optimize/kr-650']
 permissions:
   contents: read
 concurrency:
@@ -18,8 +18,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: swift test
       - run: swift test -c release --filter V650
         env:
           KR_SCALE: '1'
+      - run: swift test
       - run: swift test --package-path Packages/KongReviewCore
