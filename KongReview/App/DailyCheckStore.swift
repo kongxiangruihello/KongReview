@@ -59,8 +59,11 @@ extension LibraryStore {
         // 6.0.7：设了每天考多久，应做按分到的题数随时重定
         let resnapshot: Set<DailyCheckGroup> = ExamSettings.minutes() > 0 ? [.review, .cards, .revisit] : []
         // 6.3.4：打卡按日课做完算（各组做完，或答过题后点了“收工”）
-        dailyCheck = (try? db.dailyCheck(current: dailyCheckCounts(), groups: examGroups, snapshot: snapshot, resnapshot: resnapshot,
-                                         rule: .lesson(handedIn: examHandedIn))) ?? .empty
+        do {
+            dailyCheck = try db.dailyCheck(current: dailyCheckCounts(), groups: examGroups, snapshot: snapshot, resnapshot: resnapshot,
+                                         rule: .lesson(handedIn: examHandedIn))
+            lessonLoadError = nil
+        } catch { lessonLoadError = error.localizedDescription }
         refreshCheckin()
         dailyCheckRevision += 1
     }
@@ -68,7 +71,10 @@ extension LibraryStore {
     /// 重算打卡。今天的打卡状态或补签提醒内容变化时，重排提醒。
     func refreshCheckin() {
         let before = checkin
-        checkin = (try? db.checkinSummary()) ?? .empty
+        do {
+            checkin = try db.checkinSummary()
+            checkinLoadError = nil
+        } catch { checkinLoadError = error.localizedDescription; return }
         if checkin.todayChecked != before.todayChecked || checkin.makeupStreak != before.makeupStreak {
             onCheckinChanged?()
         }

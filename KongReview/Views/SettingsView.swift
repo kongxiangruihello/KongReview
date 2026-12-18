@@ -99,6 +99,7 @@ private struct QuickCaptureSettings: View {
 }
 
 private struct ReviewSettings: View {
+    @AppStorage("lesson.targetPercent") private var targetPercent = 80
     @Environment(LibraryStore.self) private var store
     @AppStorage(SettingsKeys.dailyCount) private var dailyCount = 10
     @AppStorage(RevisitLimits.notesKey) private var revisitNotes = 2
@@ -153,6 +154,8 @@ private struct ReviewSettings: View {
             }
 
             Section("打卡") {
+                Stepper("核心日课达标线 \(targetPercent)%",value:$targetPercent,in:1...100)
+                    .onChange(of:targetPercent) { store.refreshDailyCheck() }
                 // 5.2.2：晚间打卡提醒
                 Toggle("还没打卡时提醒", isOn: $checkinReminder)
                 DatePicker("打卡提醒时间", selection: Binding(
@@ -160,7 +163,7 @@ private struct ReviewSettings: View {
                     set: { let c = Calendar.current.dateComponents([.hour, .minute], from: $0); checkinHour = c.hour ?? 21; checkinMinute = c.minute ?? 0 }
                 ), displayedComponents: .hourAndMinute)
                 .disabled(!checkinReminder)
-                Text("日课做完（或答过题后收工）并写下日评即打卡；到点还没打卡就提醒一次，打了就不提醒。在日课首页可选择日期补签，在成绩册可设置休息日。")
+                Text("核心日课达标并写下日评即打卡，提前收工仅查看小结；到点还没打卡就提醒一次，打了就不提醒。在日课首页可选择日期补签，在成绩册可设置休息日。")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

@@ -32,6 +32,7 @@ struct CheckinDay: Equatable, Sendable {
     var done: Int
     var due: Int
     var mastery: MasteryTally
+    var coreComplete: Bool? = nil
 }
 
 /// 休息日的一次设定：自 from（含）起，每周的 weekday（1 为星期日 … 7 为星期六；nil 为不设）
@@ -72,6 +73,7 @@ struct CheckinSummary: Equatable, Sendable {
     /// 6.3.5：补签这一天后，连续打卡会是几天（按可以补签的日子各算一次）
     var makeupStreak: [String: Int] = [:]
     var restWeekday: Int?
+    var partial = Set<String>()
     var days: [String: CheckinDay] = [:]
     static let empty = CheckinSummary()
 }
@@ -155,13 +157,21 @@ extension AppDatabase {
             s.today = Self.revisitDay(now)
             s.restWeekday = changes.last(where: { $0.from <= s.today })?.weekday
             for row in try Row.fetchAll(db, sql: """
-                SELECT day, status, selfScore, note, doneCount, dueCount, masteryGood, masteryMid, masteryBad
-                FROM daily_checkin WHERE status IS NOT NULL
+                SELECT day, status, selfScore, note, doneCount, dueCount, masteryGood, masteryMid, masteryBad, plan
+                FROM daily_checkin WHERE status IS NOT NULL OR doneCount > 0
                 """) {
+                let key: String = row["day"]
+                let json: String = row["plan"] ?? "{}"
+                let plan = try? JSONDecoder().decode(DailyCheckPlan.self,from:Data(json.utf8))
+                if (row["status"] as String?) == nil {
+                    if (plan?.coreDone ?? row["doneCount"] ?? 0) > 0 { s.partial.insert(key) }
+                    continue
+                }
                 guard let st = CheckinStatus(rawValue: row["status"]) else { continue }
                 s.days[row["day"]] = CheckinDay(status: st, selfScore: row["selfScore"], note: row["note"] ?? "",
                                                 done: row["doneCount"] ?? 0, due: row["dueCount"] ?? 0,
-                                                mastery: MasteryTally(good: row["masteryGood"] ?? 0, mid: row["masteryMid"] ?? 0, bad: row["masteryBad"] ?? 0))
+                                                mastery: MasteryTally(good: row["masteryGood"] ?? 0, mid: row["masteryMid"] ?? 0, bad: row["masteryBad"] ?? 0),
+                                                coreComplete: plan?.coreDue.map { (plan?.coreDone ?? 0) >= $0 })
             }
             func rest(_ d: String) -> Bool { Self.isRestDay(d, changes: changes) }
             func key(_ offset: Int) -> String { Self.revisitDay(now, plus: offset) }
@@ -267,7 +277,8 @@ extension AppDatabase {
                 throw CheckinMakeupError(message: "请先完成所选日期的日课，再确认补签。")
             }
             let (start, end) = Self.bounds(day: day)
-            let m = try Self.mastery(db, start: start, end: end)
+            var m = try Self.mastery(db, start: start, end: end)
+            for result in lesson?.answers ?? [] { m.addMakeup(result) }
             let answered = lesson?.answers.count ?? 0
             let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
             try db.execute(sql: """
@@ -300,7 +311,7 @@ extension AppDatabase {
         try writer.read { db in
             var out: [StreakBreakReason: Int] = [:]
             let (from, to) = (Self.revisitDay(start), Self.revisitDay(end))
-            for row in try Row.fetchAll(db, sql: "SELECT reason, COUNT(*) AS n FROM streak_break WHERE day >= ? AND day < ? GROUP BY reason", arguments: [from, to]) {
+            for row in try Row.fetchAll(db, sql: "SELECT reason, COUNT(*) AS n FROM streak_break WHERE day >= ? AND day < ? AND NOT EXISTS (SELECT 1 FROM daily_checkin c WHERE c.day=streak_break.day AND c.status='makeup') GROUP BY reason", arguments: [from, to]) {
                 if let r = StreakBreakReason(rawValue: row["reason"]) { out[r] = row["n"] }
             }
             return out

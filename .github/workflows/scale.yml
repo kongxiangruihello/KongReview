@@ -2,7 +2,7 @@ name: KongReview scale validation
 on:
   workflow_dispatch:
   push:
-    branches: ['optimize/kr-650']
+    branches: ['optimize/kr-650', 'optimize/kr-660']
 permissions:
   contents: read
 concurrency:

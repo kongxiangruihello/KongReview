@@ -2,8 +2,8 @@ import Foundation
 import GRDB
 import KongReviewCore
 
-struct MakeupLessonQuestion: Codable, Equatable, Sendable {
-    enum Kind: String, Codable, Sendable { case highlight, card, note }
+struct MakeupLessonQuestion: Codable, Hashable, Sendable {
+    enum Kind: String, Codable, Sendable { case highlight, card, note, block, question, answer }
     var kind: Kind
     var id: Int64
 }
@@ -12,6 +12,9 @@ struct MakeupLessonProgress: Codable, Equatable, Sendable {
     var questions: [MakeupLessonQuestion]
     var answers: [SelfTestResult] = []
 
+    var reconstructed: Bool?
+    var waived: [MakeupLessonQuestion]?
+    var answeredAt: [Date?]?
     var next: MakeupLessonQuestion? { questions.dropFirst(answers.count).first }
     var isComplete: Bool { !questions.isEmpty && answers.count == questions.count }
     static func key(_ day: String) -> String { "exam.makeup." + day }
@@ -21,13 +24,20 @@ enum MakeupLessonContent {
     case highlight(Highlight)
     case card(Card)
     case note(IdeaNote)
+    case reading(String, String)
 }
 
 extension AppDatabase {
     static func makeupLessonProgress(_ db: Database, day: String) throws -> MakeupLessonProgress? {
         guard let data = try Data.fetchOne(db, sql: "SELECT payload FROM app_progress WHERE key = ?",
                                            arguments: [MakeupLessonProgress.key(day)]) else { return nil }
-        return try JSONDecoder().decode(MakeupLessonProgress.self, from: data)
+        let lesson = try JSONDecoder().decode(MakeupLessonProgress.self, from: data)
+        guard lesson.answers.count <= lesson.questions.count,
+              Set(lesson.questions).count == lesson.questions.count,
+              lesson.answeredAt == nil || lesson.answeredAt?.count == lesson.answers.count else {
+            throw CheckinMakeupError(message:"补做记录与题单不一致，已停止写入。")
+        }
+        return lesson
     }
 
     private static func saveMakeupLesson(_ lesson: MakeupLessonProgress, db: Database, day: String, now: Date) throws {
@@ -46,14 +56,15 @@ extension AppDatabase {
             if plan?.lessonDone == true { return MakeupLessonProgress(questions: []) }
             var lesson = try Self.makeupLessonProgress(db, day: day)
                 ?? Self.reconstructMakeupLesson(db, day: day, plan: plan, review: review)
+            var waived = lesson.waived ?? []
             let answered = Array(lesson.questions.prefix(lesson.answers.count))
             let pending = try lesson.questions.dropFirst(lesson.answers.count).filter {
-                try Self.makeupContent(db, question: $0) != nil
+                if try Self.makeupContent(db, question: $0) != nil { return true }
+                waived.append($0)
+                return false
             }
             lesson.questions = answered + pending
-            if lesson.questions.isEmpty {
-                lesson = try Self.reconstructMakeupLesson(db, day: day, plan: plan, review: review)
-            }
+            lesson.waived = waived
             guard !lesson.questions.isEmpty else {
                 throw CheckinMakeupError(message: "这一天没有可补做的题目，暂不能补签。")
             }
@@ -69,6 +80,9 @@ extension AppDatabase {
                   try Self.makeupContent(db, question: question) != nil else {
                 throw CheckinMakeupError(message: "这道题已变化，请重新打开这一天的补做日课。")
             }
+            var times = lesson.answeredAt ?? Array<Date?>(repeating:nil,count:lesson.answers.count)
+            times.append(now)
+            lesson.answeredAt = times
             lesson.answers.append(result)
             try Self.saveMakeupLesson(lesson, db: db, day: day, now: now)
             return lesson
@@ -87,6 +101,15 @@ extension AppDatabase {
         case .card:
             guard let item = try Card.fetchOne(db, key: question.id), item.deletedAt == nil, !item.isSuspended else { return nil }
             return .card(item)
+        case .block:
+            guard let text = try String.fetchOne(db,sql:"SELECT text FROM notebook_block WHERE id=? AND kind='text' AND trim(text)!=''",arguments:[question.id]) else { return nil }
+            return .reading("笔记 · " + String(Markdown.plainText(fromHTML:Markdown.richHTML(text)).prefix(12)) + "…",text)
+        case .question:
+            guard let row = try Row.fetchOne(db,sql:"SELECT title,detail FROM question WHERE id=?",arguments:[question.id]) else { return nil }
+            return .reading(row["title"],row["detail"] ?? "")
+        case .answer:
+            guard let a = try Self.answerItem(db,id:question.id) else { return nil }
+            return .reading(a.title,a.answer + "\n" + (a.noteBody ?? ""))
         case .note:
             guard let item = try IdeaNote.fetchOne(db, key: question.id), item.deletedAt == nil else { return nil }
             return .note(item)
@@ -94,6 +117,9 @@ extension AppDatabase {
     }
 
     private static func reconstructMakeupLesson(_ db: Database, day: String, plan: DailyCheckPlan?, review: ReviewSessionRecord?) throws -> MakeupLessonProgress {
+        if let archived = try archive(db,day:day) {
+            return MakeupLessonProgress(questions:try remaining(db,archive:archived,plan:plan),reconstructed:false)
+        }
         let (start, end) = bounds(day: day)
         let defaults = UserDefaults.standard
         let testedHighlights = Set(try Int64.fetchAll(db, sql: """
@@ -117,7 +143,16 @@ extension AppDatabase {
             let allowed = Set(highlightIDs)
             highlights = (review.regularIds + review.masteryIds).filter { allowed.contains($0) }
         } else {
-            highlights = highlightIDs.shuffled(using: &rng)
+            let count = plan?.due[DailyCheckGroup.review.rawValue] ?? (defaults.object(forKey:SettingsKeys.dailyCount) as? Int ?? 10)
+            let priority = try Int64.fetchAll(db,sql:"""
+                SELECT l.recordId FROM self_test_log l WHERE l.kind='highlight' AND l.result=? AND l.at<?
+                  AND NOT EXISTS(SELECT 1 FROM self_test_log t WHERE t.kind=l.kind AND t.recordId=l.recordId AND t.at>l.at AND t.at<?)
+                ORDER BY l.at,l.recordId LIMIT ?
+                """,arguments:[SelfTestResult.forgot.rawValue,start,start,max(0,count/2)])
+            let valid = Set(highlightIDs).subtracting(testedHighlights)
+            let first = priority.filter { valid.contains($0) }
+            let rest = try Self.sampleHighlights(db,now:start,count:max(0,count-first.count),excluding:Set(first),multipliers:[:],allowed:valid,coverage:true)
+            highlights = first + rest
         }
         let cards = try Int64.fetchAll(db, sql: """
             SELECT id FROM card WHERE createdAt < ? AND deletedAt IS NULL AND isSuspended = 0 AND (state = 'new' OR due < ?)
@@ -134,24 +169,48 @@ extension AppDatabase {
             return Array(ids.lazy.filter { !answered.contains($0) }.prefix(max(0, target - answered.count))
                 .map { MakeupLessonQuestion(kind: kind, id: $0) })
         }
-        var groups = [
+        let limits = RevisitLimits.saved()
+        var revisit = queue(notes, answered: testedNotes, group: .revisit, kind: .note, fallback: limits.notes)
+        var completed = testedNotes.count
+        for kind in [MakeupLessonQuestion.Kind.block,.question,.answer] {
+            let sql: String
+            let quota: Int
+            switch kind {
+            case .block:
+                sql = "SELECT id FROM notebook_block WHERE createdAt<? AND kind='text' AND length(trim(text))>=20 ORDER BY id"
+                quota = limits.blocks
+            case .question:
+                sql = "SELECT id FROM question WHERE createdAt<? AND status IN ('open','lead') ORDER BY pinned DESC,id"
+                quota = limits.questions
+            default:
+                sql = "SELECT id FROM question WHERE createdAt<? AND status='solved' AND solvedAt<? AND (trim(answer)!='' OR answerNoteId IS NOT NULL) ORDER BY id"
+                quota = limits.answers
+            }
+            let args: StatementArguments = kind == .answer ? [end,end] : [end]
+            let done = try Set(Int64.fetchAll(db,sql:"SELECT recordId FROM revisit_log WHERE kind=? AND at>=? AND at<?",arguments:[kind.rawValue,start,end]))
+            completed += done.count
+            let ids = try Int64.fetchAll(db,sql:sql,arguments:args)
+            revisit += queue(ids,answered:done,group:.revisit,kind:kind,fallback:quota)
+        }
+        revisit = LessonArchive.ordered(revisit)
+        if let target = plan?.due[DailyCheckGroup.revisit.rawValue] { revisit = Array(revisit.prefix(max(0,target-completed))) }
+        let groups = [
             queue(cards, answered: testedCards, group: .cards, kind: .card,
                   fallback: CardSettings.newPerDay + CardSettings.reviewsPerDay),
             queue(highlights, answered: testedHighlights, group: .review, kind: .highlight,
                   fallback: defaults.object(forKey: SettingsKeys.dailyCount) as? Int ?? 10),
-            queue(notes, answered: testedNotes, group: .revisit, kind: .note, fallback: RevisitLimits.saved().notes),
+            revisit,
         ]
+        var questions = LessonArchive.ordered(groups.flatMap { $0 })
         if plan == nil, ExamSettings.minutes() > 0 {
-            let kinds: [ExamKind] = [.card, .highlight, .note]
-            let totals = Dictionary(uniqueKeysWithValues: zip(kinds, groups.map(\.count)))
-            let budget = ExamBudget.plan(minutes: ExamSettings.minutes(), totals: totals, retests: 0, day: day)
-            for (i, kind) in kinds.enumerated() {
-                groups[i] = Array(groups[i].prefix(budget.cap(kind) ?? 0))
+            let totals = Dictionary(grouping:questions,by:{ $0.lane }).mapValues { $0.count }
+            let budget = ExamBudget.plan(minutes:ExamSettings.minutes(),totals:totals,retests:0,day:day)
+            var used = [ExamKind:Int]()
+            questions = questions.filter { q in
+                used[q.lane,default:0] += 1
+                return used[q.lane,default:0] <= (budget.cap(q.lane) ?? 0)
             }
         }
-        let questions = (0..<(groups.map(\.count).max() ?? 0)).flatMap { index in
-            groups.compactMap { $0.indices.contains(index) ? $0[index] : nil }
-        }
-        return MakeupLessonProgress(questions: questions)
+        return MakeupLessonProgress(questions:questions,reconstructed:true)
     }
 }

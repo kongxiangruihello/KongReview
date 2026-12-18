@@ -122,6 +122,11 @@ extension AppDatabase {
         for o in try String.fetchAll(db, sql: "SELECT outcome FROM revisit_log WHERE kind = 'block' AND at >= ? AND at < ?", arguments: [start, end]) {
             if o == RevisitOutcome.absorbed.rawValue { t.good += 1 } else if o == RevisitOutcome.reread.rawValue { t.bad += 1 }
         }
+        let day = Self.revisitDay(start)
+        if try String.fetchOne(db,sql:"SELECT status FROM daily_checkin WHERE day=?",arguments:[day]) == "makeup",
+           let lesson = try Self.makeupLessonProgress(db,day:day) {
+            for result in lesson.answers { t.addMakeup(result) }
+        }
         return t
     }
 

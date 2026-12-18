@@ -30,6 +30,12 @@ struct MakeupLessonView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let lesson {
+                        if !lesson.questions.isEmpty {
+                            Text(lesson.reconstructed == false ? "原日课题单" : "重建日课 · 依据可用历史资料").foregroundStyle(.secondary)
+                            if let n = lesson.waived?.count, n > 0 {
+                                Text("原待补 \(n + lesson.questions.count) 题 · 已失效 \(n) 题，单独记录并豁免").foregroundStyle(.orange)
+                            }
+                        }
                         if let question = lesson.next, let content {
                             Text("第 \(lesson.answers.count + 1) / \(lesson.questions.count) 题")
                                 .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
@@ -90,6 +96,10 @@ struct MakeupLessonView: View {
             Text("记忆卡 · " + card.deck).font(.headline)
             CardWebView(front: faces.front, back: revealed ? faces.back : nil, store: store, css: store.cardCSS(for: card))
                 .frame(height: revealed ? 260 : 190)
+        case .reading(let title,let body):
+            Text(title).font(.headline)
+            Text("先回想内容、进展或解答，再展开核对。")
+            if revealed { RichWebText(text:body,style:.note,slot:"makeup-reading") }
         case .note(let note):
             Text("札记 · " + note.title).font(.headline)
             Text("回想这条札记的论证与依据。")

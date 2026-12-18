@@ -151,7 +151,7 @@ extension LibraryStore {
         let session = ExamFresh.Session(day: today, rounds: Dictionary(fresh.map { ($0.id, $0.round) }, uniquingKeysWith: { a, _ in a }),
                           priority: first.count)
         let regular = try db.drawExamIDs(now:now,count:max(0,dailyCount-first.count),
-                                         excluding:Set(first),multipliers:bias.multipliers)
+                                         excluding:Set(first),multipliers:bias.multipliers,coverage:true)
         let record = ReviewSessionRecord(day: today, regularIds: Array((first + regular).prefix(max(dailyCount, first.count))), masteryIds: [], position: 0)
         return (record, session)
     }

@@ -124,6 +124,10 @@ struct ExamView: View {
 
     private func load() {
         paper = store.examPaper()
+        if !paper.available.isEmpty, !store.fullBackupBusy {
+            do { try store.db.freezeLesson(paper,turn:turn,budget:store.examBudget()) }
+            catch { store.report(error) }
+        }
         if let pick = ExamRotation.next(turn: turn, available: paper.available) {
             current = paper.question(pick.kind, day: Date())
             turn = pick.turn
@@ -177,6 +181,11 @@ struct ExamView: View {
                         .font(.system(size: 14, weight: .semibold).monospacedDigit())
                         .foregroundStyle(s.left == 0 ? ReviewPalette.done : ReviewPalette.ink)
                 }
+            }
+            Text("核心日课 \(s.coreDone)/\(s.coreDue) · \(s.level) · 达标线 \(DailyCheckState.threshold)%　已做总数含拓展标注")
+                .font(.caption).foregroundStyle(.secondary)
+            if let error = store.lessonLoadError ?? store.checkinLoadError {
+                Button("统计加载失败，点击重试 · " + error) { store.refreshDailyCheck() }
             }
             if let c = s.completion {
                 ProgressView(value: c).tint(s.left == 0 ? ReviewPalette.done : ReviewPalette.accent)

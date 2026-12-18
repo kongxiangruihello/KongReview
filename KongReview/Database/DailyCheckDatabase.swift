@@ -66,6 +66,9 @@ struct DailyCheckPlan: Codable, Equatable, Sendable {
     /// 6.3.4：今天的日课做完了（摘录、记忆卡、札记·笔记·问题各组都做完，或至少答了一道后点了“收工”）；
     /// 一旦做到就不再撤销。旧版存下的没有这一项（nil），打卡仍按 groupDone 看
     var lessonDone: Bool?
+    var coreDone: Int?
+    var coreDue: Int?
+    var targetPercent: Int?
 }
 
 /// 6.3.4：打卡条件里“做了功课”怎么算
@@ -101,6 +104,19 @@ struct DailyCheckState: Equatable, Sendable {
     /// 已做 / 应做；今天没有应做的为 nil
     var completion: Double? { due > 0 ? Double(done) / Double(due) : nil }
     static let empty = DailyCheckState()
+    static var threshold: Int {
+        min(100,max(1,UserDefaults.standard.object(forKey:"lesson.targetPercent") as? Int ?? 80))
+    }
+    var core: [DailyCheckRow] { rows.filter { !$0.skipped && $0.group != .annotate } }
+    var coreDone: Int { core.reduce(0) { $0 + min($1.done,$1.due) } }
+    var coreDue: Int { core.reduce(0) { $0 + $1.due } }
+    var reached: Bool { coreDue > 0 && coreDone * 100 >= Self.threshold * coreDue }
+    var level: String {
+        if coreDue == 0 { return "无核心任务" }
+        if coreDone == coreDue { return "全部完成" }
+        if reached { return "已达标" }
+        return coreDone > 0 ? "部分完成" : "未学习"
+    }
 }
 
 /// 今天要重温的一段笔记
@@ -365,15 +381,19 @@ extension AppDatabase {
                 rows.append(DailyCheckRow(group: g, done: c.done, due: due, skipped: plan.skipped.contains(g.rawValue)))
             }
             let state = DailyCheckState(day: day, rows: rows)
+            guard snapshot else { return state }
             if rows.contains(where: \.countsForCheckin) { plan.groupDone = true }
-            if case .lesson(let handedIn) = rule, plan.lessonDone != true {
+            if case .lesson = rule {
+                plan.coreDone = state.coreDone
+                plan.coreDue = state.coreDue
+                plan.targetPercent = DailyCheckState.threshold
                 let lesson = rows.filter { $0.group != .annotate && !$0.skipped }
                 let answered = lesson.reduce(0) { $0 + $1.done }
                 let due = lesson.reduce(0) { $0 + $1.due }
                 if lesson.isEmpty || (due == 0 && answered == 0) {
                     plan.lessonDone = rows.contains(where: \.countsForCheckin)
                 } else {
-                    plan.lessonDone = answered > 0 && (handedIn || lesson.allSatisfy { $0.done >= $0.due })
+                    plan.lessonDone = state.reached
                 }
             }
             if stored != plan && (snapshot || stored != nil || plan.groupDone == true || plan.lessonDone == true) {

@@ -79,10 +79,14 @@ extension AppDatabase {
     }
 
     // The daily paper does not use mastery. Preserve the same seeded iteration order.
-    func drawExamIDs(now: Date, count: Int, excluding: Set<Int64>, multipliers: [Int64:Double]) throws -> [Int64] {
+    func drawExamIDs(now: Date, count: Int, excluding: Set<Int64>, multipliers: [Int64:Double], coverage: Bool = false) throws -> [Int64] {
+        try writer.read { try Self.sampleHighlights($0,now:now,count:count,excluding:excluding,multipliers:multipliers,allowed:nil,coverage:coverage) }
+    }
+
+    static func sampleHighlights(_ db: Database, now:Date, count:Int, excluding:Set<Int64>, multipliers:[Int64:Double], allowed:Set<Int64>?, coverage:Bool) throws -> [Int64] {
         guard count > 0 else { return [] }
         let scheduler = ReviewScheduler(config:.init(dailyCount:count, masteryLimit:0))
-        return try writer.read { db in
+        do {
             var rng = SeededGenerator.forDay(now)
             var weights: [Int64:Double] = [:]
             let sources = try Row.fetchCursor(db, sql:"SELECT id,reviewWeight FROM source")
@@ -101,12 +105,16 @@ extension AppDatabase {
                 if scanned % 1024 == 0 { try Task.checkCancellation() }
                 scanned += 1
                 let id: Int64 = r[0]
-                if excluding.contains(id) { continue }
+                if excluding.contains(id) || allowed?.contains(id) == false { continue }
                 let sourceID: Int64? = r[1]
                 var w = scheduler.weight(isFavorite:r[2], frequency:r[3], lastSurfacedAt:r[4],
                                          sourceWeight:sourceID.flatMap { weights[$0] } ?? 1, now:now)
                 guard w > 0 else { continue }
                 if let m = multipliers[id] { w = max(scheduler.config.minimumWeight,w*m) }
+                if coverage {
+                    let last: Date? = r[4]
+                    if last == nil || now.timeIntervalSince(last ?? now) >= 90 * 86400 { w *= 1.5 }
+                }
                 let score = Foundation.log(Double.random(in:Double.leastNonzeroMagnitude..<1,using:&rng)) / w
                 if score < floor { continue }
                 best.append((id,score))

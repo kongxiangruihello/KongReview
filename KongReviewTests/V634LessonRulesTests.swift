@@ -63,8 +63,10 @@ final class V634LessonRulesTests: XCTestCase {
         // 一道没答就点收工：不算
         try check(db, [.review: c(0, 10), .cards: c(0, 5)], handedIn: true, now: d(0, hour: 1))
         XCTAssertNil(try status(db, 0), "一道没答，收工也不算")
-        // 答了几道后收工：算
+        // 低于达标线时收工只能看小结
         try check(db, [.review: c(3, 7), .cards: c(0, 5)], handedIn: true, now: d(0, hour: 2))
+        XCTAssertNil(try status(db, 0))
+        try check(db, [.review: c(10, 0), .cards: c(2, 3)], handedIn: true, now: d(0, hour: 2))
         XCTAssertEqual(try status(db, 0), "checked")
         // 之后收起接着答，不撤销
         try check(db, [.review: c(3, 7), .cards: c(0, 5)], handedIn: false, now: d(0, hour: 3))

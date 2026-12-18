@@ -15,7 +15,7 @@ struct CheckinStatusStrip: View {
             } else if c.todayRest {
                 Label("今天是休息日，打卡照样计入", systemImage: "cup.and.saucer").foregroundStyle(ReviewPalette.sub)
             } else {
-                Label("日课做完（或答过题后收工）并写下日评即打卡", systemImage: "seal").foregroundStyle(ReviewPalette.sub)
+                Label("核心日课达标并写下日评即打卡", systemImage: "seal").foregroundStyle(ReviewPalette.sub)
             }
             // 6.3.5：有可以补签的日子，在这一行也标出来
             if !c.makeupDays.isEmpty {
@@ -307,7 +307,7 @@ struct CheckinHeatmap: View {
             let isToday = key == summary.today
             let canMakeUp = summary.makeupDays.contains(key)
             let tile = RoundedRectangle(cornerRadius: 2.5)
-                .fill(fill(day, rest: rest))
+                .fill(summary.partial.contains(key) ? Color.orange.opacity(0.65) : fill(day, rest: rest))
                 .overlay(RoundedRectangle(cornerRadius: 2.5).stroke(day?.status == .makeup ? ReviewPalette.done : (isToday ? ReviewPalette.ink.opacity(0.5) : .clear), lineWidth: 1.2))
                 // 6.3.5：可以补签的日子：红色虚线框
                 .overlay(RoundedRectangle(cornerRadius: 2.5).stroke(canMakeUp ? ReviewPalette.pending : .clear, style: StrokeStyle(lineWidth: 1.4, dash: [2, 1.5])))
@@ -339,7 +339,7 @@ struct CheckinHeatmap: View {
         switch day.status {
         case .legacy: return ReviewPalette.sub.opacity(0.45)
         case .makeup: return .clear
-        case .checked: return ReviewPalette.done.opacity(Self.opacity(day.selfScore ?? 3))
+        case .checked: return ReviewPalette.done.opacity(day.coreComplete == false ? 0.5 : 1)
         }
     }
 

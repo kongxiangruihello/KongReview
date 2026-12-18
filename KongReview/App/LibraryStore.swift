@@ -129,6 +129,8 @@ final class LibraryStore {
     var todayGains: [String] = []
     var progressRevision = 0
     /// 5.2.0：今日检查（各组已做 / 应做）
+    var lessonLoadError: String?
+    var checkinLoadError: String?
     var dailyCheck = DailyCheckState.empty
     var dailyCheckRevision = 0
     var examResumeRequested = false

@@ -1,0 +1,131 @@
+import Foundation
+import GRDB
+import KongReviewCore
+
+struct LessonArchive: Codable {
+    typealias Q = MakeupLessonQuestion
+    let day: String
+    let generated: Date
+    let minutes: Int
+    let caps: [String:Int]
+    let threshold: Int
+    let questions: [Q]
+    let skipped: [String]
+
+    static func ordered(_ questions: [Q], turn: Int = 0) -> [Q] {
+        var seen = Set<Q>()
+        var lanes = Dictionary(grouping: questions.filter { seen.insert($0).insert }, by: { $0.lane })
+            .mapValues { Array($0.reversed()) }
+        var result = [Q](), cursor = turn
+        while let pick = ExamRotation.next(turn: cursor, available: Set(lanes.keys)) {
+            if let q = lanes[pick.kind]?.popLast() { result.append(q) }
+            if lanes[pick.kind]?.isEmpty == true { lanes[pick.kind] = nil }
+            cursor = pick.turn
+        }
+        return result
+    }
+}
+
+extension MakeupLessonQuestion {
+    var lane: ExamKind {
+        switch kind {
+        case .card: return .card
+        case .highlight: return .highlight
+        case .note: return .note
+        case .block: return .block
+        case .answer, .question: return .question
+        }
+    }
+    var group: DailyCheckGroup {
+        switch kind {
+        case .card: return .cards
+        case .highlight: return .review
+        default: return .revisit
+        }
+    }
+}
+
+extension AppDatabase {
+    static func archive(_ db: Database, day: String) throws -> LessonArchive? {
+        guard let data = try Data.fetchOne(db, sql:"SELECT payload FROM app_progress WHERE key=?", arguments:["lesson.paper."+day]) else { return nil }
+        let paper = try JSONDecoder().decode(LessonArchive.self, from:data)
+        guard paper.day == day, Set(paper.questions).count == paper.questions.count else {
+            throw CheckinMakeupError(message:"历史题单的日期或题号异常，请检查学习库。")
+        }
+        return paper
+    }
+
+    func freezeLesson(_ paper: ExamPaperState, turn: Int, budget: ExamBudget?, now: Date = Date()) throws {
+        typealias Q = MakeupLessonQuestion
+        let day = Self.revisitDay(now)
+        let limits = CardSettings.limits(now:now)
+        try writer.write { db in
+            if try Int.fetchOne(db, sql:"SELECT 1 FROM app_progress WHERE key=?", arguments:["lesson.paper."+day]) != nil { return }
+            var qs = paper.highlights.compactMap { h in h.id.map { Q(kind:.highlight,id:$0) } }
+            qs += paper.revisit.notes.map { Q(kind:.note,id:$0.id) }
+            qs += paper.revisit.blocks.map { Q(kind:.block,id:$0.id) }
+            qs += paper.revisit.questions.map { Q(kind:.question,id:$0.id) }
+            qs += paper.revisit.answers.map { Q(kind:.answer,id:$0.id) }
+            if let first = paper.nextCard?.id {
+                let ledger = try Self.fetchDailyLimitLedger(db,now:now,calendar:.current,limits:limits)
+                let (start,end) = Self.bounds(day:day)
+                let done = try Set(Int64.fetchAll(db,sql:"SELECT DISTINCT cardId FROM review_event WHERE kind='card' AND cardId IS NOT NULL AND at>=? AND at<?",arguments:[start,end]))
+                let cap = max(0,(budget?.cap(.card) ?? Int.max) - done.count)
+                var cards = [Int64]()
+                let learning = try Int64.fetchAll(db,sql:"SELECT id FROM card WHERE deletedAt IS NULL AND isSuspended=0 AND state IN ('learning','relearning') AND due<=? ORDER BY due,createdAt DESC,id DESC",arguments:[now.addingTimeInterval(1200)])
+                let pending = learning.filter { !done.contains($0) }
+                if pending.first == first { cards += pending }
+                for review in [true,false] {
+                    var remaining = review ? ledger.totalLeft.review : ledger.totalLeft.new
+                    if remaining <= 0 || cards.count >= cap { continue }
+                    let condition = review ? "state='review' AND due<? ORDER BY due,createdAt DESC,id DESC" : "state='new' ORDER BY createdAt,id"
+                    let args: StatementArguments = review ? [end] : []
+                    let rows = try Row.fetchCursor(db,sql:"SELECT id,deck FROM card WHERE deletedAt IS NULL AND isSuspended=0 AND "+condition,arguments:args)
+                    var used = [String:Int]()
+                    while remaining > 0, cards.count < cap, let row = try rows.next() {
+                        let deck: String = row["deck"], id: Int64 = row["id"]
+                        let left = ledger.left(deck)
+                        guard !done.contains(id), used[deck, default:0] < (review ? left.review : left.new) else { continue }
+                        cards.append(id)
+                        used[deck,default:0] += 1
+                        remaining -= 1
+                    }
+                }
+                if pending.first != first { cards += pending }
+                qs += cards.map { Q(kind:.card,id:$0) }
+            }
+            guard !qs.isEmpty else { return }
+            let plan = try Self.dailyPlan(db,day:day)
+            let archive = LessonArchive(day:day,generated:now,minutes:ExamSettings.minutes(),caps:budget?.caps ?? [:],
+                threshold:DailyCheckState.threshold,questions:LessonArchive.ordered(qs,turn:turn),skipped:plan?.skipped ?? [])
+            let data = try JSONEncoder().encode(archive)
+            try db.execute(sql:"INSERT INTO app_progress(key,payload,updatedAt) VALUES(?,?,?)",arguments:["lesson.paper."+day,data,now])
+        }
+    }
+
+    static func remaining(_ db: Database, archive: LessonArchive, plan: DailyCheckPlan?) throws -> [MakeupLessonQuestion] {
+        typealias Q = MakeupLessonQuestion
+        let (start,end) = bounds(day:archive.day)
+        var done = Set<Q>()
+        for row in try Row.fetchAll(db,sql:"""
+            SELECT kind,recordId FROM revisit_log WHERE at>=?1 AND at<?2
+            UNION SELECT kind,recordId FROM self_test_log WHERE at>=?1 AND at<?2 AND setKey=?3
+            UNION SELECT 'card',cardId FROM review_event WHERE kind='card' AND cardId IS NOT NULL AND at>=?1 AND at<?2
+            """,arguments:[start,end,Self.examSetKey]) {
+            let kind: String = row[0]
+            if let k = Q.Kind(rawValue:kind) { done.insert(Q(kind:k,id:row[1])) }
+        }
+        let skip = plan?.skipped ?? archive.skipped
+        return archive.questions.filter { !done.contains($0) && !skip.contains($0.group.rawValue) }
+    }
+}
+
+extension MasteryTally {
+    mutating func addMakeup(_ result: SelfTestResult) {
+        switch result {
+        case .remembered: good += 1
+        case .partly: mid += 1
+        case .forgot: bad += 1
+        }
+    }
+}

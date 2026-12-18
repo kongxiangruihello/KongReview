@@ -193,9 +193,17 @@ extension AppDatabase {
                 case nil: break
                 }
             }
+            let key = Self.revisitDay(d)
+            if try String.fetchOne(db,sql:"SELECT status FROM daily_checkin WHERE day=?",arguments:[key]) == "makeup",
+               let lesson = try Self.makeupLessonProgress(db,day:key) {
+                for (q,result) in zip(lesson.questions,lesson.answers) {
+                    let kind = GradeKind(rawValue:q.lane.rawValue) ?? .question
+                    out[kind,default:MasteryTally()].addMakeup(result)
+                }
+            }
             d = next
         }
-        out[.card] = cards
+        out[.card,default:MasteryTally()] = (out[.card] ?? MasteryTally()) + cards
         if try db.tableExists("self_test_log") {
             for (kind, recordKind) in [(GradeKind.highlight, "highlight"), (.note, "note"), (.question, "question")] {
                 var t = MasteryTally()
@@ -208,7 +216,7 @@ extension AppDatabase {
                     case nil: break
                     }
                 }
-                out[kind] = t
+                out[kind] = (out[kind] ?? MasteryTally()) + t
             }
         }
         if try db.tableExists("revisit_log") {
@@ -216,7 +224,7 @@ extension AppDatabase {
             for o in try String.fetchAll(db, sql: "SELECT outcome FROM revisit_log WHERE kind = 'block' AND at >= ? AND at < ?", arguments: [start, end]) {
                 if o == RevisitOutcome.absorbed.rawValue { t.good += 1 } else if o == RevisitOutcome.reread.rawValue { t.bad += 1 }
             }
-            out[.block] = t
+            out[.block] = (out[.block] ?? MasteryTally()) + t
         }
         return out
     }
