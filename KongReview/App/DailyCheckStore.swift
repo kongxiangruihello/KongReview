@@ -58,7 +58,7 @@ extension LibraryStore {
         refreshAnnotate()
         // 6.0.7：设了每天考多久，应做按分到的题数随时重定
         let resnapshot: Set<DailyCheckGroup> = ExamSettings.minutes() > 0 ? [.review, .cards, .revisit] : []
-        // 6.3.4：打卡按日课做完算（各组做完，或答过题后点了“收工”）
+        // 完成度随任务重新计算，已取得的打卡记录保留。
         do {
             dailyCheck = try db.dailyCheck(current: dailyCheckCounts(), groups: examGroups, snapshot: snapshot, resnapshot: resnapshot,
                                          rule: .lesson(handedIn: examHandedIn))

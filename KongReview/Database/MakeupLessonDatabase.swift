@@ -17,7 +17,7 @@ struct MakeupLessonProgress: Codable, Equatable, Sendable {
     var answeredAt: [Date?]?
     var next: MakeupLessonQuestion? { questions.dropFirst(answers.count).first }
     var isComplete: Bool { !questions.isEmpty && answers.count == questions.count }
-    static func key(_ day: String) -> String { "exam.makeup." + day }
+    static func key(_ day: String) -> String { "lesson.makeup.v2." + day }
 }
 
 enum MakeupLessonContent {
@@ -29,8 +29,8 @@ enum MakeupLessonContent {
 
 extension AppDatabase {
     static func makeupLessonProgress(_ db: Database, day: String) throws -> MakeupLessonProgress? {
-        guard let data = try Data.fetchOne(db, sql: "SELECT payload FROM app_progress WHERE key = ?",
-                                           arguments: [MakeupLessonProgress.key(day)]) else { return nil }
+        guard let data = try Data.fetchOne(db, sql: "SELECT payload FROM app_progress WHERE key IN (?1,?2) ORDER BY key=?1 DESC LIMIT 1",
+                                           arguments: [MakeupLessonProgress.key(day),"exam.makeup."+day]) else { return nil }
         let lesson = try JSONDecoder().decode(MakeupLessonProgress.self, from: data)
         guard lesson.answers.count <= lesson.questions.count,
               Set(lesson.questions).count == lesson.questions.count,
@@ -150,14 +150,25 @@ extension AppDatabase {
                 ORDER BY l.at,l.recordId LIMIT ?
                 """,arguments:[SelfTestResult.forgot.rawValue,start,start,max(0,count/2)])
             let valid = Set(highlightIDs).subtracting(testedHighlights)
-            let first = priority.filter { valid.contains($0) }
+            var seen = Set<Int64>()
+            let first = priority.filter { valid.contains($0) && seen.insert($0).inserted }
             let rest = try Self.sampleHighlights(db,now:start,count:max(0,count-first.count),excluding:Set(first),multipliers:[:],allowed:valid,coverage:true)
             highlights = first + rest
         }
-        let cards = try Int64.fetchAll(db, sql: """
+        var cards = try Int64.fetchAll(db, sql: """
             SELECT id FROM card WHERE createdAt < ? AND deletedAt IS NULL AND isSuspended = 0 AND (state = 'new' OR due < ?)
             ORDER BY due, id
             """, arguments: [end, end])
+        // 未留原卷的旧日子，仅在有历史卡片配额且缺题时，按之后最早的复习记录补足候选。
+        if let target = plan?.due[DailyCheckGroup.cards.rawValue], target > testedCards.count,
+           Set(cards).subtracting(testedCards).count < target - testedCards.count {
+            let existing = Set(cards).union(testedCards)
+            cards += try Int64.fetchAll(db,sql:"""
+                SELECT c.id FROM review_event e JOIN card c ON c.id=e.cardId
+                WHERE e.kind='card' AND e.at>=? AND c.createdAt<? AND c.deletedAt IS NULL AND c.isSuspended=0
+                GROUP BY c.id ORDER BY MIN(e.at),c.id
+                """,arguments:[end,end]).filter { !existing.contains($0) }
+        }
         let notes = try Int64.fetchAll(db, sql: """
             SELECT id FROM idea_note WHERE createdAt < ? AND deletedAt IS NULL AND trim(body) != '' ORDER BY id
             """, arguments: [end]).shuffled(using: &rng)

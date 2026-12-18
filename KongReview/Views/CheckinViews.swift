@@ -7,16 +7,20 @@ import KongReviewCore
 struct CheckinStatusStrip: View {
     @Environment(LibraryStore.self) private var store
 
+    @State private var retryPreview = 0
     var body: some View {
         let c = store.checkin
         let days = store.rawCheckin.makeupDays
         let empty = days.filter { store.lessonAvailability[$0] == "无有效题目" }
+        if days.contains(where: { store.lessonAvailability[$0] == nil }), store.checkinLoadError == nil {
+            Text("正在核对可补做的题目…").font(.caption).foregroundStyle(.secondary)
+        }
         if !empty.isEmpty {
             Text("无有效补做题目 · " + empty.joined(separator:"、") + "。可检查原资料是否已删除、暂停或弃置，恢复后重新进入日课。")
                 .font(.caption).foregroundStyle(.secondary)
         }
         if let error = store.checkinLoadError {
-            Button("打卡统计暂不可用，点击重试 · " + error) { store.refreshCheckin() }
+            Button("打卡统计暂不可用，点击重试 · " + error) { store.refreshCheckin(); retryPreview += 1 }
         }
         HStack(spacing: 14) {
             if c.todayChecked {
@@ -41,7 +45,7 @@ struct CheckinStatusStrip: View {
         .font(.system(size: 12.5, weight: .medium))
         .padding(.horizontal, 16).padding(.vertical, 10)
         .background(c.todayChecked ? ReviewPalette.doneSoft : ReviewPalette.soft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .task(id:days) {
+        .task(id:days.joined() + String(retryPreview)) {
             let db = store.db
             let review = ReviewSessionRecord.load(key:ReviewSessionRecord.key(theme:nil))
             do {
@@ -53,7 +57,9 @@ struct CheckinStatusStrip: View {
                     }.value
                 }
                 try Task.checkCancellation()
+                let previous = store.checkin.makeupStreak
                 store.lessonAvailability = states
+                if previous != store.checkin.makeupStreak { store.onCheckinChanged?() }
             } catch is CancellationError {
             } catch { store.checkinLoadError = error.localizedDescription }
         }

@@ -17,6 +17,7 @@ struct ExamView: View {
     /// 6.3.4：还在等的补考与新录
     @State private var backlog: (retests: Int, fresh: Int) = (0, 0)
     @State private var preparationFailed = false
+    @State private var frozenDay: String?
     @State private var loadedSession: String?
     private var loaded: Bool { loadedSession != nil }
     private static let workAnchor = "exam-current-work"
@@ -124,9 +125,12 @@ struct ExamView: View {
 
     private func load() {
         paper = store.examPaper()
-        if !paper.available.isEmpty, !store.fullBackupBusy {
-            do { try store.db.freezeLesson(paper,turn:turn,budget:store.examBudget()) }
-            catch { store.report(error) }
+        if !paper.available.isEmpty, !store.fullBackupBusy, frozenDay != store.today {
+            do {
+                try store.db.freezeLesson(paper,turn:turn,budget:store.examBudget())
+                frozenDay = store.today
+            }
+            catch { preparationFailed = true; store.report(error); return }
         }
         if let pick = ExamRotation.next(turn: turn, available: paper.available) {
             current = paper.question(pick.kind, day: Date())

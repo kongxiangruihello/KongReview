@@ -308,6 +308,9 @@ struct GradebookMonthSection: View {
     @Environment(LibraryStore.self) private var store
     @Binding var month: Date
     @State private var rows: [GradebookDay] = []
+    @State private var monthFailure: String?
+    @State private var retryMonth = 0
+    @State private var lastMonth: Date?
     @State private var showsEmpty = false
 
     private var isCurrentMonth: Bool { Calendar.current.isDate(month, equalTo: Date(), toGranularity: .month) }
@@ -316,7 +319,12 @@ struct GradebookMonthSection: View {
         let c = Calendar.current.dateComponents([.year, .month], from: month)
         let shown = showsEmpty ? rows : rows.filter { !$0.isEmpty || $0.isToday }
         GradebookCard("每日成绩", subtitle: "\(c.year!)年\(c.month!)月", trailing: AnyView(controls)) {
-            if shown.isEmpty {
+            if let monthFailure {
+                Button("每日成绩加载失败，点击重试 · " + monthFailure) { retryMonth += 1 }
+            }
+            if lastMonth.map({ Calendar.current.isDate($0,equalTo:month,toGranularity:.month) }) != true {
+                if monthFailure == nil { ProgressView() }
+            } else if shown.isEmpty {
                 Text("这个月还没有记录。").font(.system(size: 13)).foregroundStyle(ReviewPalette.sub)
             } else {
                 VStack(spacing: 0) {
@@ -325,11 +333,17 @@ struct GradebookMonthSection: View {
                 }
             }
         }
-        .task(id: "\(Calendar.current.component(.month, from: month))|\(Calendar.current.component(.year, from: month))|\(store.dailyCheckRevision)|\(store.today)") {
+        .task(id: "\(retryMonth)|\(Calendar.current.component(.month, from: month))|\(Calendar.current.component(.year, from: month))|\(store.dailyCheckRevision)|\(store.today)") {
             let month = self.month
             let db = store.db
-            let result = await Task.detached(priority:.userInitiated) { try? db.gradebookMonth(containing: month) }.value
-            if !Task.isCancelled { rows = result ?? [] }
+            do {
+                let result = try await Task.detached(priority:.userInitiated) { try db.gradebookMonth(containing:month) }.value
+                try Task.checkCancellation()
+                rows = result
+                lastMonth = month
+                monthFailure = nil
+            } catch is CancellationError {
+            } catch { monthFailure = error.localizedDescription }
         }
     }
 

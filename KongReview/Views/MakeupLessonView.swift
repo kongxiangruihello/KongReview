@@ -77,13 +77,17 @@ struct MakeupLessonView: View {
                 store.source(for: highlight).map { "\($0.author)《\($0.title)》" },
                 highlight.location,
             ].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
-            Text(cite.isEmpty ? "摘录 · 回忆原文" : "摘录 · " + cite).font(.headline)
-            if cite.isEmpty {
+            let sourceTest = !cite.isEmpty && ExamHighlightMode.pick(for:highlight,day:AppDatabase.bounds(day:day).0) == .source
+            Text(sourceTest ? "摘录 · 回想出处与位置" : (cite.isEmpty ? "摘录 · 回忆原文" : "摘录 · " + cite)).font(.headline)
+            if sourceTest {
+                RichWebText(text:highlight.text,style:.highlight,slot:"makeup-source")
+            } else if cite.isEmpty {
                 let plain = Markdown.plainText(fromHTML: Markdown.richHTML(highlight.text))
                 Text(plain.isEmpty ? "回想这条图片摘录的内容。" : "开头：" + String(plain.prefix(10)))
             }
             if revealed {
-                RichWebText(text: highlight.text, style: .highlight, slot: "makeup-highlight")
+                if sourceTest { Text(cite).font(.headline) }
+                else { RichWebText(text: highlight.text, style: .highlight, slot: "makeup-highlight") }
                 if let translation = highlight.translation, !translation.isEmpty {
                     RichWebText(text: translation, style: .translation, slot: "makeup-translation")
                 }
@@ -112,6 +116,8 @@ struct MakeupLessonView: View {
             do {
                 guard !store.fullBackupBusy else { throw CheckinMakeupError(message: "正在处理完整备份，请稍后再试。") }
                 lesson = try store.db.answerMakeupLesson(day: day, question: question, result: result)
+                store.lessonAvailability[day] = lesson?.isComplete == true ? "待确认" : "继续补做"
+                store.dailyCheckRevision += 1
                 error = nil
                 try loadQuestion()
             } catch { self.error = error.localizedDescription }

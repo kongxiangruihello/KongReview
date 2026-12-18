@@ -77,4 +77,39 @@ final class V660LessonTests: XCTestCase {
         XCTAssertNotNil(try db.makeupContent(question:.init(kind:.block,id:try XCTUnwrap(b.first?.id))))
         XCTAssertNotNil(try db.makeupContent(question:.init(kind:.question,id:try XCTUnwrap(q.id))))
     }
+
+    func testTargetIsNotACompletedMakeupAndProgressRecalculates() throws {
+        let db = try AppDatabase(DatabaseQueue())
+        let target = DailyCheckState.threshold
+        let result = try db.dailyCheck(current:[.review:.init(done:target,left:100-target),.annotate:.init(done:0,left:5)],
+            groups:DailyCheckGroup.exam,rule:.lesson(handedIn:true),now:yesterday)
+        XCTAssertTrue(result.reached)
+        XCTAssertEqual(result.coreDue,100)
+        XCTAssertEqual(result.due,105)
+        if target < 100 {
+            XCTAssertThrowsError(try db.makeUpCheckin(day:day,score:nil,note:"",now:today))
+        }
+        try db.saveSelfScore(.four,note:"",now:yesterday)
+        let changed = try db.dailyCheck(current:[.review:.init(done:target,left:200-target)],
+            groups:DailyCheckGroup.exam,resnapshot:[.review],rule:.lesson(handedIn:false),now:yesterday)
+        XCTAssertFalse(changed.reached)
+        XCTAssertTrue(try db.checkinSummary(now:yesterday).todayChecked)
+    }
+
+    func testArchivedOrderSkipsAnsweredAndRecordsWaiver() throws {
+        let db = try AppDatabase(DatabaseQueue())
+        let rows = try ["甲","乙","丙"].map { try db.save(Highlight(text:$0,createdAt:yesterday)) }
+        _ = try db.dailyCheck(current:[.review:.init(done:0,left:3)],now:yesterday)
+        try db.freezeLesson(ExamPaperState(highlights:rows),turn:0,budget:nil,now:yesterday)
+        try db.recordExamResult(kind:.gist,recordId:try XCTUnwrap(rows[0].id),result:.remembered,now:yesterday)
+        let initial = try db.prepareMakeupLesson(day:day,now:today)
+        XCTAssertEqual(initial.questions.map(\.id),rows.dropFirst().compactMap(\.id))
+        _ = try db.answerMakeupLesson(day:day,question:try XCTUnwrap(initial.next),result:.partly,now:today)
+        try db.writer.write { try $0.execute(sql:"UPDATE highlight SET isDiscarded=1 WHERE id=?",arguments:[rows[2].id]) }
+        let resumed = try db.prepareMakeupLesson(day:day,now:today)
+        XCTAssertTrue(resumed.isComplete)
+        XCTAssertEqual(resumed.waived?.first?.id,rows[2].id)
+        try db.makeUpCheckin(day:day,score:nil,note:"",now:today)
+        XCTAssertEqual(try db.dailyScore(day:day,now:today).mastery,MasteryTally(good:1,mid:1))
+    }
 }

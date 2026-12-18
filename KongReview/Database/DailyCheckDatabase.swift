@@ -63,8 +63,8 @@ struct DailyCheckPlan: Codable, Equatable, Sendable {
     var skipped: [String] = []
     /// 5.2.2：今天已有一组做完（应做为 0 的组做了任意 1 条也算）；一旦做到就不再撤销
     var groupDone: Bool?
-    /// 6.3.4：今天的日课做完了（摘录、记忆卡、札记·笔记·问题各组都做完，或至少答了一道后点了“收工”）；
-    /// 一旦做到就不再撤销。旧版存下的没有这一项（nil），打卡仍按 groupDone 看
+    /// 达标决定能否当天打卡。只有做完原任务，漏写日评时才允许直接确认补签。
+    var qualified: Bool?
     var lessonDone: Bool?
     var coreDone: Int?
     var coreDue: Int?
@@ -75,7 +75,7 @@ struct DailyCheckPlan: Codable, Equatable, Sendable {
 enum DailyCheckinRule: Equatable, Sendable {
     /// 5.2.2 的算法：任意一组做完
     case anyGroup
-    /// 日课做完：除“标注文章”外未跳过的各组都做完，或至少答了一道题后点了“收工”。
+    /// 核心题达到设定比例。收工只控制小结显示。
     /// 这几组今天都没有应做、也没答题时（或都跳过了），退回任意一组做完
     case lesson(handedIn: Bool)
 }
@@ -393,10 +393,11 @@ extension AppDatabase {
                 if lesson.isEmpty || (due == 0 && answered == 0) {
                     plan.lessonDone = rows.contains(where: \.countsForCheckin)
                 } else {
-                    plan.lessonDone = state.reached
+                    plan.lessonDone = state.coreDone == state.coreDue && state.coreDue > 0
                 }
+                plan.qualified = state.coreDue > 0 ? state.reached : plan.lessonDone
             }
-            if stored != plan && (snapshot || stored != nil || plan.groupDone == true || plan.lessonDone == true) {
+            if stored != plan {
                 try Self.saveDailyPlan(db, day: day, plan: plan, done: state.done, due: state.due, now: now)
             } else if stored != nil {
                 try db.execute(sql: "UPDATE daily_checkin SET doneCount = ?, dueCount = ?, updatedAt = ? WHERE day = ? AND (doneCount != ? OR dueCount != ?)",
