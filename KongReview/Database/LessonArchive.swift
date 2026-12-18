@@ -14,7 +14,7 @@ struct LessonArchive: Codable {
 
     static func ordered(_ questions: [Q], turn: Int = 0) -> [Q] {
         var seen = Set<Q>()
-        var lanes = Dictionary(grouping: questions.filter { seen.insert($0).insert }, by: { $0.lane })
+        var lanes = Dictionary(grouping: questions.filter { seen.insert($0).inserted }, by: { $0.lane })
             .mapValues { Array($0.reversed()) }
         var result = [Q](), cursor = turn
         while let pick = ExamRotation.next(turn: cursor, available: Set(lanes.keys)) {
@@ -126,6 +126,49 @@ extension MasteryTally {
         case .remembered: good += 1
         case .partly: mid += 1
         case .forgot: bad += 1
+        }
+    }
+}
+
+struct LessonMetrics: Sendable {
+    var total = 0
+    var seen = 0
+    var stale = 0
+    var first = MasteryTally()
+    var makeup = MasteryTally()
+    var repaired = 0
+    var breaks = 0
+}
+
+extension AppDatabase {
+    static func saveFirstGrade(_ db:Database, kind:String, id:Int64, result:SelfTestResult, now:Date) throws {
+        let key = "lesson.first." + revisitDay(now) + "." + kind + "." + String(id)
+        let data = try JSONEncoder().encode(result)
+        try db.execute(sql:"INSERT INTO app_progress(key,payload,updatedAt) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING",arguments:[key,data,now])
+    }
+
+    func lessonMetrics(now:Date = Date()) throws -> LessonMetrics {
+        try writer.read { db in
+            var m = LessonMetrics()
+            let day = Self.revisitDay(now)
+            let (start,end) = Self.bounds(day:day)
+            let stats = try Row.fetchOne(db,sql:"SELECT COUNT(*),COUNT(lastSurfacedAt),COUNT(CASE WHEN lastSurfacedAt<? THEN 1 END) FROM highlight WHERE isDiscarded=0 AND deletedAt IS NULL",arguments:[now.addingTimeInterval(-90*86400)])
+            m.total = stats?[0] ?? 0
+            m.seen = stats?[1] ?? 0
+            m.stale = stats?[2] ?? 0
+            for data in try Data.fetchAll(db,sql:"SELECT payload FROM app_progress WHERE key GLOB ?",arguments:["lesson.first."+day+".*"]) {
+                m.first.addMakeup(try JSONDecoder().decode(SelfTestResult.self,from:data))
+            }
+            for offset in 1...Self.makeupWindowDays {
+                let key = Self.revisitDay(now,plus:-offset)
+                guard let item = try Self.makeupLessonProgress(db,day:key), let dates = item.answeredAt else { continue }
+                for (at,grade) in zip(dates,item.answers) {
+                    if let at, at >= start && at < end { m.makeup.addMakeup(grade) }
+                }
+            }
+            m.breaks = try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM streak_break") ?? 0
+            m.repaired = try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM streak_break JOIN daily_checkin USING(day) WHERE status='makeup'") ?? 0
+            return m
         }
     }
 }

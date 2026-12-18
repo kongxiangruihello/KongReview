@@ -454,6 +454,7 @@ extension AppDatabase {
                 try db.execute(sql: "INSERT INTO self_test_log(setKey, kind, recordId, result, at) VALUES (?, 'question', ?, ?, ?)",
                                arguments: [Self.examSetKey, questionId, result.rawValue, now])
             }
+            try Self.saveFirstGrade(db,kind:"answer",id:questionId,result:result,now:now)
             let current = try Int.fetchOne(db, sql: "SELECT intervalDays FROM question_answer_review WHERE questionId = ?", arguments: [questionId]) ?? 7
             let interval: Int, wait: Int
             switch result {

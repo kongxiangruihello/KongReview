@@ -70,12 +70,12 @@ extension LibraryStore {
 
     /// 重算打卡。今天的打卡状态或补签提醒内容变化时，重排提醒。
     func refreshCheckin() {
-        let before = checkin
+        let before = rawCheckin
         do {
-            checkin = try db.checkinSummary()
+            rawCheckin = try db.checkinSummary()
             checkinLoadError = nil
         } catch { checkinLoadError = error.localizedDescription; return }
-        if checkin.todayChecked != before.todayChecked || checkin.makeupStreak != before.makeupStreak {
+        if rawCheckin.todayChecked != before.todayChecked || rawCheckin.makeupStreak != before.makeupStreak {
             onCheckinChanged?()
         }
     }

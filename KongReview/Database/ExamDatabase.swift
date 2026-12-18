@@ -151,6 +151,7 @@ extension AppDatabase {
     func recordExamResult(kind: SelfTestKind, recordId: Int64, result: SelfTestResult, now: Date = Date()) throws {
         let (start, end) = Self.dayBounds(now)
         try writer.write { db in
+            try Self.saveFirstGrade(db,kind:kind.recordKind,id:recordId,result:result,now:now)
             let previous = try Int.fetchOne(db, sql: "SELECT result FROM self_test_log WHERE kind = ? AND recordId = ? AND at < ? ORDER BY at DESC LIMIT 1",
                                             arguments: [kind.recordKind, recordId, start])
             try db.execute(sql: "DELETE FROM self_test_log WHERE setKey = ? AND kind = ? AND recordId = ? AND at >= ? AND at < ?",

@@ -18,6 +18,7 @@ struct GradebookView: View {
                 MakeupCard(lesson: $makeupLesson)   // 6.3.5
                 CheckinStatusStrip()
                 StreakBreakPrompt()
+                LessonMetricsView()
                 GradebookReportSection()
                 GradebookMonthSection(month: $month)
                 MasteryTrendSection()
@@ -615,6 +616,38 @@ struct OverconfidentSection: View {
         case .block: .block
         case .question: .answer
         case .card: nil
+        }
+    }
+}
+
+private struct LessonMetricsView: View {
+    @Environment(LibraryStore.self) private var store
+    @State private var metrics: LessonMetrics?
+    @State private var failure: String?
+    @State private var retry = 0
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text("学习覆盖与首答").font(.headline)
+            if let m = metrics {
+                Text("摘录已回顾 \(m.seen)/\(m.total) · 未回顾 \(m.total-m.seen) · 超过 90 天未再回顾 \(m.stale)")
+                Text("今日摘录、札记与解答首答 \(m.first.total) 题 · 记得 \(m.first.good) · 大致 \(m.first.mid) · 忘了 \(m.first.bad)")
+                Text("今天实际补做 \(m.makeup.total) 题 · 记得 \(m.makeup.good) · 大致 \(m.makeup.mid) · 忘了 \(m.makeup.bad)")
+                Text("已记原因的中断 \(m.breaks) 次 · 已补签 \(m.repaired) 次 · 未修复 \(m.breaks-m.repaired) 次")
+                Text("补做计入原任务日成绩，实际答题量单列。首答从 6.6.0 开始记录。").foregroundStyle(.secondary)
+            } else if failure == nil { ProgressView() }
+            if let failure { Button("加载失败，点击重试 · "+failure) { retry += 1 } }
+        }
+        .font(.callout).frame(maxWidth:.infinity,alignment:.leading)
+        .task(id:"\(store.dailyCheckRevision)-\(retry)") {
+            let db = store.db
+            do {
+                let result = try await Task.detached(priority:.utility) { try db.lessonMetrics() }.value
+                try Task.checkCancellation()
+                metrics = result
+                failure = nil
+            } catch is CancellationError {
+            } catch { failure = error.localizedDescription }
         }
     }
 }

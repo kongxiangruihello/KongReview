@@ -140,7 +140,17 @@ final class LibraryStore {
     /// 6.4.1：从标注面板去编辑这篇，编辑面板关掉后回到标注面板
     var annotateAfterEdit: AnnotateRequest?
     /// 5.2.2：打卡天数；打卡状态变化后由提醒模块重排晚间打卡提醒
-    var checkin = CheckinSummary.empty
+    var rawCheckin = CheckinSummary.empty
+    var lessonAvailability = [String:String]()
+    var checkin: CheckinSummary {
+        var result = rawCheckin
+        result.makeupDays = rawCheckin.makeupDays.filter { day in
+            guard let status = lessonAvailability[day] else { return false }
+            return status != "无有效题目"
+        }
+        result.makeupStreak = rawCheckin.makeupStreak.filter { result.makeupDays.contains($0.key) }
+        return result
+    }
     @ObservationIgnored var onCheckinChanged: (() -> Void)?
     /// 5.1：提要面板与改动计数
     var bookSummaryEditor: BookSummaryEditorRequest?

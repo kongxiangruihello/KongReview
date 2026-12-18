@@ -9,6 +9,15 @@ struct CheckinStatusStrip: View {
 
     var body: some View {
         let c = store.checkin
+        let days = store.rawCheckin.makeupDays
+        let empty = days.filter { store.lessonAvailability[$0] == "无有效题目" }
+        if !empty.isEmpty {
+            Text("无有效补做题目 · " + empty.joined(separator:"、") + "。可检查原资料是否已删除、暂停或弃置，恢复后重新进入日课。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if let error = store.checkinLoadError {
+            Button("打卡统计暂不可用，点击重试 · " + error) { store.refreshCheckin() }
+        }
         HStack(spacing: 14) {
             if c.todayChecked {
                 Label("今天已打卡", systemImage: "checkmark.seal.fill").foregroundStyle(ReviewPalette.done)
@@ -32,6 +41,22 @@ struct CheckinStatusStrip: View {
         .font(.system(size: 12.5, weight: .medium))
         .padding(.horizontal, 16).padding(.vertical, 10)
         .background(c.todayChecked ? ReviewPalette.doneSoft : ReviewPalette.soft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .task(id:days) {
+            let db = store.db
+            let review = ReviewSessionRecord.load(key:ReviewSessionRecord.key(theme:nil))
+            do {
+                var states = [String:String]()
+                for day in days {
+                    try Task.checkCancellation()
+                    states[day] = try await Task.detached(priority:.utility) {
+                        try db.makeupAvailability(day:day,review:review)
+                    }.value
+                }
+                try Task.checkCancellation()
+                store.lessonAvailability = states
+            } catch is CancellationError {
+            } catch { store.checkinLoadError = error.localizedDescription }
+        }
     }
 
     private func number(_ n: Int, _ label: String) -> some View {
@@ -155,7 +180,7 @@ struct MakeupCard: View {
             Image(systemName: selected ? "largecircle.fill.circle" : "circle")
                 .foregroundStyle(selected ? ReviewPalette.pending : ReviewPalette.sub)
                 .accessibilityHidden(true)
-            Text(Self.dateLabel(day))
+            Text(Self.dateLabel(day) + " · " + (store.lessonAvailability[day] ?? "核对中"))
                 .font(.system(size: 13, weight: selected ? .semibold : .regular))
                 .foregroundStyle(ReviewPalette.ink)
             Spacer(minLength: 8)
@@ -239,9 +264,12 @@ struct CheckinHeatmap: View {
             }
             .frame(height: 7 * (Self.cell + Self.gap) + 18)
             HStack(spacing: 6) {
-                Text("自评低").foregroundStyle(ReviewPalette.sub)
-                ForEach(1...5, id: \.self) { s in swatch(fill: ReviewPalette.done.opacity(Self.opacity(s)), stroke: nil) }
-                Text("高").foregroundStyle(ReviewPalette.sub)
+                swatch(fill:.orange.opacity(0.65),stroke:nil)
+                Text("部分完成")
+                swatch(fill:ReviewPalette.done.opacity(0.5),stroke:nil)
+                Text("达标")
+                swatch(fill:ReviewPalette.done,stroke:nil)
+                Text("完成")
                 swatch(fill: ReviewPalette.sub.opacity(0.45), stroke: nil).padding(.leading, 8)
                 Text("旧记录").foregroundStyle(ReviewPalette.sub)
                 swatch(fill: .clear, stroke: ReviewPalette.done)

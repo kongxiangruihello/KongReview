@@ -214,3 +214,21 @@ extension AppDatabase {
         return MakeupLessonProgress(questions:questions,reconstructed:true)
     }
 }
+
+extension AppDatabase {
+    // 与真正打开补做时走同一条选题路径，只读，避免浏览热力图时提前锁定旧日题单。
+    func makeupAvailability(day:String, review:ReviewSessionRecord? = nil) throws -> String {
+        try writer.read { db in
+            let plan = try Self.dailyPlan(db,day:day)
+            if plan?.lessonDone == true { return "待确认" }
+            let lesson = try Self.makeupLessonProgress(db,day:day)
+                ?? Self.reconstructMakeupLesson(db,day:day,plan:plan,review:review)
+            for q in lesson.questions.dropFirst(lesson.answers.count) {
+                if try Self.makeupContent(db,question:q) != nil {
+                    return lesson.answers.isEmpty ? (lesson.reconstructed == false ? "原题单" : "重建日课") : "继续补做"
+                }
+            }
+            return lesson.answers.isEmpty ? "无有效题目" : "待确认"
+        }
+    }
+}
