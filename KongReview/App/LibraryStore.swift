@@ -142,6 +142,12 @@ final class LibraryStore {
     /// 5.2.2：打卡天数；打卡状态变化后由提醒模块重排晚间打卡提醒
     var rawCheckin = CheckinSummary.empty
     var lessonAvailability = [String:String]()
+    var lessonAvailabilityErrors = [String:String]()
+    var lessonAvailabilityLoading = false
+    @ObservationIgnored var availabilityTask: Task<Void, Never>?
+    var availabilityPending: Bool {
+        rawCheckin.makeupDays.contains { lessonAvailability[$0] == nil && lessonAvailabilityErrors[$0] == nil }
+    }
     var checkin: CheckinSummary {
         var result = rawCheckin
         result.makeupDays = rawCheckin.makeupDays.filter { day in

@@ -111,7 +111,7 @@ final class ReminderScheduler {
             for fire in fires {
                 let content = UNMutableNotificationContent()
                 content.title = "今天还没打卡"
-                content.body = "把今日日课做完（或答过题后点“收工”），再写下日评（给今天打个分），就算打卡。"
+                content.body = "核心日课达到 \(DailyCheckState.threshold)% 并写下日评（给今天打个分），就算打卡。"
                     + (Calendar.current.isDateInToday(fire) ? makeupNote : "")
                 content.sound = .default
                 let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: fire)

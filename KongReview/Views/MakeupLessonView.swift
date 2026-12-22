@@ -30,7 +30,7 @@ struct MakeupLessonView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let lesson {
-                        if !lesson.questions.isEmpty {
+                        if !lesson.questions.isEmpty || (lesson.waived?.isEmpty == false) {
                             Text(lesson.reconstructed == false ? "原日课题单" : "重建日课 · 依据可用历史资料").foregroundStyle(.secondary)
                             if let n = lesson.waived?.count, n > 0 {
                                 Text("原待补 \(n + lesson.questions.count) 题 · 已失效 \(n) 题，单独记录并豁免").foregroundStyle(.orange)
@@ -126,9 +126,14 @@ struct MakeupLessonView: View {
     }
 
     private func finishForm(_ lesson: MakeupLessonProgress) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label(lesson.questions.isEmpty ? "这一天的日课此前已完成" : "这一天的补做日课已完成",
-                  systemImage: "checkmark.circle").font(.headline).foregroundStyle(ReviewPalette.done)
+        let message: String = {
+            if lesson.questions.isEmpty && (lesson.waived?.isEmpty == false) {
+                return "这一天剩余题目均已失效并豁免，可确认补签"
+            }
+            return lesson.questions.isEmpty ? "这一天的日课此前已完成" : "这一天的补做日课已完成"
+        }()
+        return VStack(alignment: .leading, spacing: 12) {
+            Label(message, systemImage: "checkmark.circle").font(.headline).foregroundStyle(ReviewPalette.done)
             Picker("自评（可选）", selection: $score) {
                 Text("保留原自评").tag(nil as SelfScore?)
                 ForEach(SelfScore.allCases) { item in
@@ -149,13 +154,15 @@ struct MakeupLessonView: View {
             guard !store.fullBackupBusy else { throw CheckinMakeupError(message: "正在处理完整备份，请稍后再试。") }
             let db = store.db, date = day, review = ReviewSessionRecord.load(key:ReviewSessionRecord.key(theme:nil))
             error = nil
-            let prepared = try await Task.detached(priority:.userInitiated) {
-                try db.prepareMakeupLesson(day:date,review:review)
-            }.value
+            let prepared = try await runDetachedCancellable(priority: .userInitiated) {
+                try db.prepareMakeupLesson(day: date, review: review)
+            }
             guard !Task.isCancelled else { return }
             lesson = prepared
+            if prepared.isComplete { store.lessonAvailability[day] = "待确认" }
             error = nil
             try loadQuestion()
+        } catch is CancellationError {
         } catch { self.error = error.localizedDescription }
     }
 

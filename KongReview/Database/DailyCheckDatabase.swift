@@ -104,13 +104,16 @@ struct DailyCheckState: Equatable, Sendable {
     /// 已做 / 应做；今天没有应做的为 nil
     var completion: Double? { due > 0 ? Double(done) / Double(due) : nil }
     static let empty = DailyCheckState()
-    static var threshold: Int {
-        min(100,max(1,UserDefaults.standard.object(forKey:"lesson.targetPercent") as? Int ?? 80))
+    static let targetPercentKey = "lesson.targetPercent"
+    static func threshold(_ defaults: UserDefaults = .standard) -> Int {
+        min(100, max(1, defaults.object(forKey: targetPercentKey) as? Int ?? 80))
     }
+    static var threshold: Int { threshold(.standard) }
+    var targetPercent: Int = 80
     var core: [DailyCheckRow] { rows.filter { !$0.skipped && $0.group != .annotate } }
     var coreDone: Int { core.reduce(0) { $0 + min($1.done,$1.due) } }
     var coreDue: Int { core.reduce(0) { $0 + $1.due } }
-    var reached: Bool { coreDue > 0 && coreDone * 100 >= Self.threshold * coreDue }
+    var reached: Bool { coreDue > 0 && coreDone * 100 >= targetPercent * coreDue }
     var level: String {
         if coreDue == 0 { return "无核心任务" }
         if coreDone == coreDue { return "全部完成" }
@@ -365,8 +368,9 @@ extension AppDatabase {
     /// resnapshot（6.0.7）：这些组的应做每次按当前数重定（设了每天考多久时，题数按分到的算）
     func dailyCheck(current: [DailyCheckGroup: DailyCheckCount], groups: [DailyCheckGroup] = DailyCheckGroup.legacy,
                     snapshot: Bool = true, resnapshot: Set<DailyCheckGroup> = [], rule: DailyCheckinRule = .anyGroup,
-                    now: Date = Date()) throws -> DailyCheckState {
-        try writer.write { db in
+                    targetPercent: Int = DailyCheckState.threshold, now: Date = Date()) throws -> DailyCheckState {
+        let target = min(100, max(1, targetPercent))
+        return try writer.write { db in
             guard try db.tableExists("daily_checkin") else { return .empty }
             let day = Self.revisitDay(now)
             let stored = try Self.dailyPlan(db, day: day)
@@ -380,13 +384,13 @@ extension AppDatabase {
                 let due = resnapshot.contains(g) ? c.total : max(plan.due[g.rawValue] ?? c.total, c.done)
                 rows.append(DailyCheckRow(group: g, done: c.done, due: due, skipped: plan.skipped.contains(g.rawValue)))
             }
-            let state = DailyCheckState(day: day, rows: rows)
+            let state = DailyCheckState(day: day, rows: rows, targetPercent: target)
             guard snapshot else { return state }
             if rows.contains(where: \.countsForCheckin) { plan.groupDone = true }
             if case .lesson = rule {
                 plan.coreDone = state.coreDone
                 plan.coreDue = state.coreDue
-                plan.targetPercent = DailyCheckState.threshold
+                plan.targetPercent = target
                 let lesson = rows.filter { $0.group != .annotate && !$0.skipped }
                 let answered = lesson.reduce(0) { $0 + $1.done }
                 let due = lesson.reduce(0) { $0 + $1.due }

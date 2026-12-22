@@ -337,7 +337,7 @@ struct GradebookMonthSection: View {
             let month = self.month
             let db = store.db
             do {
-                let result = try await Task.detached(priority:.userInitiated) { try db.gradebookMonth(containing:month) }.value
+                let result = try await runDetachedCancellable(priority: .userInitiated) { try db.gradebookMonth(containing: month) }
                 try Task.checkCancellation()
                 rows = result
                 lastMonth = month
@@ -653,10 +653,10 @@ private struct LessonMetricsView: View {
             if let failure { Button("加载失败，点击重试 · "+failure) { retry += 1 } }
         }
         .font(.callout).frame(maxWidth:.infinity,alignment:.leading)
-        .task(id:"\(store.dailyCheckRevision)-\(retry)") {
+        .task(id: "\(store.dailyCheckRevision)|\(store.today)|\(retry)") {
             let db = store.db
             do {
-                let result = try await Task.detached(priority:.utility) { try db.lessonMetrics() }.value
+                let result = try await runDetachedCancellable(priority: .utility) { try db.lessonMetrics() }
                 try Task.checkCancellation()
                 metrics = result
                 failure = nil

@@ -7,62 +7,52 @@ import KongReviewCore
 struct CheckinStatusStrip: View {
     @Environment(LibraryStore.self) private var store
 
-    @State private var retryPreview = 0
     var body: some View {
         let c = store.checkin
         let days = store.rawCheckin.makeupDays
         let empty = days.filter { store.lessonAvailability[$0] == "无有效题目" }
-        if days.contains(where: { store.lessonAvailability[$0] == nil }), store.checkinLoadError == nil {
-            Text("正在核对可补做的题目…").font(.caption).foregroundStyle(.secondary)
-        }
-        if !empty.isEmpty {
-            Text("无有效补做题目 · " + empty.joined(separator:"、") + "。可检查原资料是否已删除、暂停或弃置，恢复后重新进入日课。")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        if let error = store.checkinLoadError {
-            Button("打卡统计暂不可用，点击重试 · " + error) { store.refreshCheckin(); retryPreview += 1 }
-        }
-        HStack(spacing: 14) {
-            if c.todayChecked {
-                Label("今天已打卡", systemImage: "checkmark.seal.fill").foregroundStyle(ReviewPalette.done)
-            } else if c.todayRest {
-                Label("今天是休息日，打卡照样计入", systemImage: "cup.and.saucer").foregroundStyle(ReviewPalette.sub)
-            } else {
-                Label("核心日课达标并写下日评即打卡", systemImage: "seal").foregroundStyle(ReviewPalette.sub)
+        let failed = days.compactMap { day in store.lessonAvailabilityErrors[day].map { (day, $0) } }
+        VStack(alignment: .leading, spacing: 6) {
+            if store.availabilityPending, store.checkinLoadError == nil {
+                Text("正在核对可补做的题目…").font(.caption).foregroundStyle(.secondary)
             }
-            // 6.3.5：有可以补签的日子，在这一行也标出来
-            if !c.makeupDays.isEmpty {
-                Label("可补签 \(c.makeupDays.count) 天", systemImage: "calendar.badge.plus")
-                    .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(ReviewPalette.pending)
-                    .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(ReviewPalette.pendingSoft, in: Capsule())
+            if !empty.isEmpty {
+                Text("无有效补做题目 · " + empty.joined(separator: "、") + "。可检查原资料是否已删除、暂停或弃置，恢复后重新进入日课。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Spacer(minLength: 8)
-            if c.current > 0 { number(c.current, "连续") } else { number(c.month, "本月") }
-            number(c.longest, "最长")
-            number(c.total, "累计")
-        }
-        .font(.system(size: 12.5, weight: .medium))
-        .padding(.horizontal, 16).padding(.vertical, 10)
-        .background(c.todayChecked ? ReviewPalette.doneSoft : ReviewPalette.soft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .task(id:days.joined() + String(retryPreview)) {
-            let db = store.db
-            let review = ReviewSessionRecord.load(key:ReviewSessionRecord.key(theme:nil))
-            do {
-                var states = [String:String]()
-                for day in days {
-                    try Task.checkCancellation()
-                    states[day] = try await Task.detached(priority:.utility) {
-                        try db.makeupAvailability(day:day,review:review)
-                    }.value
+            if !failed.isEmpty {
+                let summary = failed.map { "\($0.0)：\($0.1)" }.joined(separator: "；")
+                Button("部分补做日期核对失败，点击重试 · " + summary) { store.refreshLessonAvailability(force: true) }
+                    .font(.caption)
+            }
+            if let error = store.checkinLoadError {
+                Button("打卡统计暂不可用，点击重试 · " + error) { store.refreshCheckin() }
+            }
+            HStack(spacing: 14) {
+                if c.todayChecked {
+                    Label("今天已打卡", systemImage: "checkmark.seal.fill").foregroundStyle(ReviewPalette.done)
+                } else if c.todayRest {
+                    Label("今天是休息日，打卡照样计入", systemImage: "cup.and.saucer").foregroundStyle(ReviewPalette.sub)
+                } else {
+                    Label("核心日课达标并写下日评即打卡", systemImage: "seal").foregroundStyle(ReviewPalette.sub)
                 }
-                try Task.checkCancellation()
-                let previous = store.checkin.makeupStreak
-                store.lessonAvailability = states
-                if previous != store.checkin.makeupStreak { store.onCheckinChanged?() }
-            } catch is CancellationError {
-            } catch { store.checkinLoadError = error.localizedDescription }
+                // 6.3.5：有可以补签的日子，在这一行也标出来
+                if !c.makeupDays.isEmpty {
+                    Label("可补签 \(c.makeupDays.count) 天", systemImage: "calendar.badge.plus")
+                        .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(ReviewPalette.pending)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(ReviewPalette.pendingSoft, in: Capsule())
+                }
+                Spacer(minLength: 8)
+                if c.current > 0 { number(c.current, "连续") } else { number(c.month, "本月") }
+                number(c.longest, "最长")
+                number(c.total, "累计")
+            }
+            .font(.system(size: 12.5, weight: .medium))
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(c.todayChecked ? ReviewPalette.doneSoft : ReviewPalette.soft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
+        .onAppear { store.refreshLessonAvailability(force: !empty.isEmpty || !failed.isEmpty) }
     }
 
     private func number(_ n: Int, _ label: String) -> some View {
@@ -79,8 +69,10 @@ struct StreakBreakPrompt: View {
     @Environment(LibraryStore.self) private var store
 
     var body: some View {
-        // 6.3.5：断的那天还能补签时不问原因，上方的补签卡片接上连续
-        if let day = store.checkin.brokenOn, !store.checkin.makeupDays.contains(day) {
+        // 6.3.5：断的那天还能补签时不问原因，上方的补签卡片接上连续；核对可补日期完成前先不闪现
+        if let day = store.checkin.brokenOn,
+           !store.availabilityPending,
+           !store.checkin.makeupDays.contains(day) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("连续打卡在 \(Self.label(day)) 断了。那天是因为——")
                     .font(.system(size: 13, weight: .medium)).foregroundStyle(ReviewPalette.ink)
@@ -252,7 +244,7 @@ struct CheckinSection: View {
     }
 }
 
-/// 一年打卡热力图：深浅按自评分；旧记录为中性色，补签为空心格，休息日浅灰；悬停看当天的完成、掌握、自评与一句话
+/// 一年打卡热力图：按部分完成、达标、完成分色；旧记录为中性色，补签为空心格，休息日浅灰；悬停看当天的完成、掌握、自评与一句话
 struct CheckinHeatmap: View {
     let summary: CheckinSummary
     @Binding var lesson: MakeupLessonRequest?
@@ -293,8 +285,6 @@ struct CheckinHeatmap: View {
         }
         .task(id: summary.restWeekday) { restDays = (try? store.db.restDayChanges()) ?? [] }
     }
-
-    static func opacity(_ score: Int) -> Double { [0.25, 0.25, 0.42, 0.6, 0.8, 1][max(0, min(5, score))] }
 
     private func swatch(fill: Color, stroke: Color?) -> some View {
         RoundedRectangle(cornerRadius: 2.5).fill(fill)

@@ -123,8 +123,9 @@ extension AppDatabase {
             if o == RevisitOutcome.absorbed.rawValue { t.good += 1 } else if o == RevisitOutcome.reread.rawValue { t.bad += 1 }
         }
         let day = Self.revisitDay(start)
-        if try String.fetchOne(db,sql:"SELECT status FROM daily_checkin WHERE day=?",arguments:[day]) == "makeup",
-           let lesson = try Self.makeupLessonProgress(db,day:day) {
+        if try db.tableExists("daily_checkin"),
+           try String.fetchOne(db,sql:"SELECT status FROM daily_checkin WHERE day=?",arguments:[day]) == "makeup",
+           let lesson = try Self.makeupLessonProgressIfValid(db,day:day) {
             for result in lesson.answers { t.addMakeup(result) }
         }
         return t

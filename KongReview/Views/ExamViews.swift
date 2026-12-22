@@ -90,7 +90,28 @@ struct ExamView: View {
                     store.report(error)
                     return
                 }
+                let snapshotTurn = turn
                 load()
+                if !paper.available.isEmpty, !store.fullBackupBusy, frozenDay != store.today {
+                    let db = store.db
+                    let snapshotPaper = paper
+                    let budget = store.examBudget()
+                    let today = store.today
+                    do {
+                        try await runDetachedCancellable(priority: .userInitiated) {
+                            try db.freezeLesson(snapshotPaper, turn: snapshotTurn, budget: budget)
+                        }
+                        try Task.checkCancellation()
+                        frozenDay = today
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        preparationFailed = true
+                        store.report(error)
+                        return
+                    }
+                }
                 store.lastPaperMilliseconds = (ProcessInfo.processInfo.systemUptime - start) * 1000
                 loadedSession = session
             }
@@ -125,13 +146,6 @@ struct ExamView: View {
 
     private func load() {
         paper = store.examPaper()
-        if !paper.available.isEmpty, !store.fullBackupBusy, frozenDay != store.today {
-            do {
-                try store.db.freezeLesson(paper,turn:turn,budget:store.examBudget())
-                frozenDay = store.today
-            }
-            catch { preparationFailed = true; store.report(error); return }
-        }
         if let pick = ExamRotation.next(turn: turn, available: paper.available) {
             current = paper.question(pick.kind, day: Date())
             turn = pick.turn
@@ -186,7 +200,7 @@ struct ExamView: View {
                         .foregroundStyle(s.left == 0 ? ReviewPalette.done : ReviewPalette.ink)
                 }
             }
-            Text("核心日课 \(s.coreDone)/\(s.coreDue) · \(s.level) · 达标线 \(DailyCheckState.threshold)%　已做总数含拓展标注")
+            Text("核心日课 \(s.coreDone)/\(s.coreDue) · \(s.level) · 达标线 \(s.targetPercent)%　已做总数含拓展标注")
                 .font(.caption).foregroundStyle(.secondary)
             if let error = store.lessonLoadError ?? store.checkinLoadError {
                 Button("统计加载失败，点击重试 · " + error) { store.refreshDailyCheck() }

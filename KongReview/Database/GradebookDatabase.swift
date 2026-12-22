@@ -176,6 +176,7 @@ extension AppDatabase {
         // 记忆卡：逐日取每张的第一次评分
         var cards = MasteryTally()
         var d = calendar.startOfDay(for: start)
+        var firstDay: String?, lastDay: String?
         while d < end {
             let next = calendar.date(byAdding: .day, value: 1, to: d)!
             let s = max(d, start), e = min(next, end)
@@ -193,15 +194,20 @@ extension AppDatabase {
                 case nil: break
                 }
             }
-            let key = Self.revisitDay(d)
-            if try String.fetchOne(db,sql:"SELECT status FROM daily_checkin WHERE day=?",arguments:[key]) == "makeup",
-               let lesson = try Self.makeupLessonProgress(db,day:key) {
-                for (q,result) in zip(lesson.questions,lesson.answers) {
-                    let kind = GradeKind(rawValue:q.lane.rawValue) ?? .question
-                    out[kind,default:MasteryTally()].addMakeup(result)
+            let key = Self.revisitDay(d, calendar: calendar)
+            if firstDay == nil { firstDay = key }
+            lastDay = key
+            d = next
+        }
+        if let firstDay, let lastDay, try db.tableExists("daily_checkin") {
+            for key in try String.fetchAll(db, sql: "SELECT day FROM daily_checkin WHERE status = 'makeup' AND day >= ? AND day <= ?",
+                                           arguments: [firstDay, lastDay]) {
+                guard let lesson = try Self.makeupLessonProgressIfValid(db, day: key) else { continue }
+                for (q, result) in zip(lesson.questions, lesson.answers) {
+                    let kind = GradeKind(rawValue: q.lane.rawValue) ?? .question
+                    out[kind, default: MasteryTally()].addMakeup(result)
                 }
             }
-            d = next
         }
         out[.card,default:MasteryTally()] = (out[.card] ?? MasteryTally()) + cards
         if try db.tableExists("self_test_log") {

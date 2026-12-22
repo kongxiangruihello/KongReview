@@ -83,7 +83,7 @@ extension AppDatabase {
         try writer.read { try Self.sampleHighlights($0,now:now,count:count,excluding:excluding,multipliers:multipliers,allowed:nil,coverage:coverage) }
     }
 
-    static func sampleHighlights(_ db: Database, now:Date, count:Int, excluding:Set<Int64>, multipliers:[Int64:Double], allowed:Set<Int64>?, coverage:Bool) throws -> [Int64] {
+    static func sampleHighlights(_ db: Database, now:Date, count:Int, excluding:Set<Int64>, multipliers:[Int64:Double], allowed:Set<Int64>?, coverage:Bool, createdBefore:Date? = nil, maxTextLength:Int? = nil) throws -> [Int64] {
         guard count > 0 else { return [] }
         let scheduler = ReviewScheduler(config:.init(dailyCount:count, masteryLimit:0))
         do {
@@ -91,14 +91,26 @@ extension AppDatabase {
             var weights: [Int64:Double] = [:]
             let sources = try Row.fetchCursor(db, sql:"SELECT id,reviewWeight FROM source")
             while let s = try sources.next() { weights[s[0]] = s[1] }
-            let rows = try Row.fetchCursor(db, sql:"""
+            var sql = """
                 SELECT id,sourceId,isFavorite,frequency,lastSurfacedAt FROM highlight
-                WHERE isDiscarded=0 AND deletedAt IS NULL ORDER BY createdAt DESC,id DESC
-                """)
+                WHERE isDiscarded=0 AND deletedAt IS NULL
+                """
+            var args: [any DatabaseValueConvertible] = []
+            if let createdBefore {
+                sql += " AND createdAt<?"
+                args.append(createdBefore)
+            }
+            if let maxTextLength {
+                sql += " AND length(text)<?"
+                args.append(maxTextLength)
+            }
+            sql += " ORDER BY createdAt DESC,id DESC"
+            let rows = try Row.fetchCursor(db, sql:sql, arguments:StatementArguments(args))
             // Keep only the highest keys. Swift's stable sort preserves the old
             // tie order. A two-batch buffer bounds memory even for a very large library.
             var best: [(id:Int64,score:Double)] = []
             var floor = -Double.infinity
+            let staleCutoff = now.addingTimeInterval(-90 * 86400)
             // 列序与上方 SELECT 对应，避免逐条查列名、构造整条摘录。
             var scanned = 0
             while let r = try rows.next() {
@@ -107,14 +119,12 @@ extension AppDatabase {
                 let id: Int64 = r[0]
                 if excluding.contains(id) || allowed?.contains(id) == false { continue }
                 let sourceID: Int64? = r[1]
-                var w = scheduler.weight(isFavorite:r[2], frequency:r[3], lastSurfacedAt:r[4],
+                let last: Date? = r[4]
+                var w = scheduler.weight(isFavorite:r[2], frequency:r[3], lastSurfacedAt:last,
                                          sourceWeight:sourceID.flatMap { weights[$0] } ?? 1, now:now)
                 guard w > 0 else { continue }
                 if let m = multipliers[id] { w = max(scheduler.config.minimumWeight,w*m) }
-                if coverage {
-                    let last: Date? = r[4]
-                    if last == nil || now.timeIntervalSince(last ?? now) >= 90 * 86400 { w *= 1.5 }
-                }
+                if coverage, last == nil || last! <= staleCutoff { w *= 1.5 }
                 let score = Foundation.log(Double.random(in:Double.leastNonzeroMagnitude..<1,using:&rng)) / w
                 if score < floor { continue }
                 best.append((id,score))

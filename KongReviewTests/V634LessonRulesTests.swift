@@ -7,7 +7,7 @@ import KongReviewCore
 /// 题数满了学习中的卡照旧回来、弃置的摘录不再出题
 final class V634LessonRulesTests: XCTestCase {
     private let keys = [ReviewSessionRecord.key(theme: nil), ExamFresh.sessionKey, ExamFresh.perDayKey, SettingsKeys.dailyCount,
-                        LibraryStore.examHandedInKey, ExamSettings.minutesKey]
+                        LibraryStore.examHandedInKey, ExamSettings.minutesKey, DailyCheckState.targetPercentKey]
     private var saved: [String: Any] = [:]
 
     override func setUp() {

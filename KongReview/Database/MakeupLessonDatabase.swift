@@ -15,8 +15,10 @@ struct MakeupLessonProgress: Codable, Equatable, Sendable {
     var reconstructed: Bool?
     var waived: [MakeupLessonQuestion]?
     var answeredAt: [Date?]?
+    /// 原任务日已有有效作答；当剩余未答题全部失效豁免时，允许直接进入待确认。
+    var taskDayAnswered: Bool?
     var next: MakeupLessonQuestion? { questions.dropFirst(answers.count).first }
-    var isComplete: Bool { !questions.isEmpty && answers.count == questions.count }
+    var isComplete: Bool { answers.count == questions.count && (!questions.isEmpty || taskDayAnswered == true) }
     static func key(_ day: String) -> String { "lesson.makeup.v2." + day }
 }
 
@@ -38,6 +40,12 @@ extension AppDatabase {
             throw CheckinMakeupError(message:"补做记录与题单不一致，已停止写入。")
         }
         return lesson
+    }
+
+    /// 只读统计路径使用：保留数据库 I/O 错误上报，但跳过单日损坏或格式异常的历史补做记录。
+    static func makeupLessonProgressIfValid(_ db: Database, day: String) throws -> MakeupLessonProgress? {
+        do { return try makeupLessonProgress(db, day: day) }
+        catch is CheckinMakeupError, is DecodingError { return nil }
     }
 
     private static func saveMakeupLesson(_ lesson: MakeupLessonProgress, db: Database, day: String, now: Date) throws {
@@ -65,7 +73,7 @@ extension AppDatabase {
             }
             lesson.questions = answered + pending
             lesson.waived = waived
-            guard !lesson.questions.isEmpty else {
+            guard !lesson.questions.isEmpty || lesson.taskDayAnswered == true else {
                 throw CheckinMakeupError(message: "这一天没有可补做的题目，暂不能补签。")
             }
             try Self.saveMakeupLesson(lesson, db: db, day: day, now: now)
@@ -118,7 +126,9 @@ extension AppDatabase {
 
     private static func reconstructMakeupLesson(_ db: Database, day: String, plan: DailyCheckPlan?, review: ReviewSessionRecord?) throws -> MakeupLessonProgress {
         if let archived = try archive(db,day:day) {
-            return MakeupLessonProgress(questions:try remaining(db,archive:archived,plan:plan),reconstructed:false)
+            let status = try remainingStatus(db, archive: archived, plan: plan)
+            return MakeupLessonProgress(questions: status.questions, reconstructed: false,
+                                        taskDayAnswered: status.hadTaskDayAnswers ? true : nil)
         }
         let (start, end) = bounds(day: day)
         let defaults = UserDefaults.standard
@@ -126,33 +136,56 @@ extension AppDatabase {
             SELECT recordId FROM self_test_log WHERE kind = 'highlight' AND at >= ? AND at < ?
             """, arguments: [start, end]))
         let testedNotes = Set(try Int64.fetchAll(db, sql: """
-            SELECT recordId FROM self_test_log WHERE kind = 'note' AND at >= ? AND at < ?
+            SELECT recordId FROM self_test_log WHERE kind = 'note' AND at >= ?1 AND at < ?2
+            UNION SELECT recordId FROM revisit_log WHERE kind = 'note' AND at >= ?1 AND at < ?2
             """, arguments: [start, end]))
         let testedCards = Set(try Int64.fetchAll(db, sql: """
             SELECT cardId FROM review_event WHERE kind = 'card' AND cardId IS NOT NULL AND at >= ? AND at < ?
             """, arguments: [start, end]))
         var rng = SeededGenerator.forDay(start)
-        let highlightIDs = try Int64.fetchAll(db, sql: """
-            SELECT h.id FROM highlight h LEFT JOIN source s ON h.sourceId = s.id
-            WHERE h.createdAt < ? AND h.deletedAt IS NULL AND h.isDiscarded = 0
-                AND COALESCE(s.reviewWeight, 1) > 0 AND length(h.text) < ?
-            ORDER BY h.id
-            """, arguments: [end, AnnotateSettings.minimumRawLength])
         let highlights: [Int64]
         if let review, review.day == day {
-            let allowed = Set(highlightIDs)
-            highlights = (review.regularIds + review.masteryIds).filter { allowed.contains($0) }
+            let candidates = review.regularIds + review.masteryIds
+            if candidates.isEmpty {
+                highlights = []
+            } else {
+                let marks = Array(repeating: "?", count: candidates.count).joined(separator: ",")
+                var args: [any DatabaseValueConvertible] = candidates.map { $0 as any DatabaseValueConvertible }
+                args.append(end)
+                args.append(AnnotateSettings.minimumRawLength)
+                let allowed = Set(try Int64.fetchAll(db, sql: """
+                    SELECT h.id FROM highlight h LEFT JOIN source s ON h.sourceId = s.id
+                    WHERE h.id IN (\(marks)) AND h.createdAt < ? AND h.deletedAt IS NULL AND h.isDiscarded = 0
+                        AND COALESCE(s.reviewWeight, 1) > 0 AND length(h.text) < ?
+                    """, arguments: StatementArguments(args)))
+                highlights = candidates.filter { allowed.contains($0) }
+            }
         } else {
             let count = plan?.due[DailyCheckGroup.review.rawValue] ?? (defaults.object(forKey:SettingsKeys.dailyCount) as? Int ?? 10)
-            let priority = try Int64.fetchAll(db,sql:"""
-                SELECT l.recordId FROM self_test_log l WHERE l.kind='highlight' AND l.result=? AND l.at<?
-                  AND NOT EXISTS(SELECT 1 FROM self_test_log t WHERE t.kind=l.kind AND t.recordId=l.recordId AND t.at>l.at AND t.at<?)
-                ORDER BY l.at,l.recordId LIMIT ?
-                """,arguments:[SelfTestResult.forgot.rawValue,start,start,max(0,count/2)])
-            let valid = Set(highlightIDs).subtracting(testedHighlights)
+            let priorityLimit = min(max(0, count / 2), AppDatabase.examRetestPerDay)
+            let priority: [Int64]
+            if priorityLimit > 0 {
+                priority = try Int64.fetchAll(db, sql: """
+                    SELECT l.recordId FROM self_test_log l
+                    JOIN highlight h ON h.id = l.recordId
+                    LEFT JOIN source s ON h.sourceId = s.id
+                    WHERE l.kind='highlight' AND l.result=? AND l.at<?
+                      AND h.createdAt<? AND h.deletedAt IS NULL AND h.isDiscarded=0
+                      AND COALESCE(s.reviewWeight,1)>0 AND length(h.text)<?
+                      AND NOT EXISTS(SELECT 1 FROM self_test_log t WHERE t.kind=l.kind AND t.recordId=l.recordId AND t.at>l.at AND t.at<?)
+                    ORDER BY l.at,l.recordId LIMIT ?
+                    """, arguments: [SelfTestResult.forgot.rawValue, Self.examRetestLatest(start),
+                                     end, AnnotateSettings.minimumRawLength, start,
+                                     priorityLimit + testedHighlights.count + 20])
+            } else {
+                priority = []
+            }
             var seen = Set<Int64>()
-            let first = priority.filter { valid.contains($0) && seen.insert($0).inserted }
-            let rest = try Self.sampleHighlights(db,now:start,count:max(0,count-first.count),excluding:Set(first),multipliers:[:],allowed:valid,coverage:true)
+            let first = Array(priority.filter { !testedHighlights.contains($0) && seen.insert($0).inserted }.prefix(priorityLimit))
+            let rest = try Self.sampleHighlights(db, now: start, count: max(0, count - first.count),
+                                                 excluding: testedHighlights.union(first), multipliers: [:],
+                                                 allowed: nil, coverage: true,
+                                                 createdBefore: end, maxTextLength: AnnotateSettings.minimumRawLength)
             highlights = first + rest
         }
         var cards = try Int64.fetchAll(db, sql: """
@@ -180,10 +213,22 @@ extension AppDatabase {
             return Array(ids.lazy.filter { !answered.contains($0) }.prefix(max(0, target - answered.count))
                 .map { MakeupLessonQuestion(kind: kind, id: $0) })
         }
-        let limits = RevisitLimits.saved()
-        var revisit = queue(notes, answered: testedNotes, group: .revisit, kind: .note, fallback: limits.notes)
+        func revisitSlice(_ ids: [Int64], answered: Set<Int64>, kind: MakeupLessonQuestion.Kind, limit: Int) -> [MakeupLessonQuestion] {
+            guard limit > 0 else { return [] }
+            return Array(ids.lazy.filter { !answered.contains($0) }.prefix(max(0, limit - answered.count))
+                .map { MakeupLessonQuestion(kind: kind, id: $0) })
+        }
+        var revisit = [MakeupLessonQuestion]()
         var completed = testedNotes.count
-        for kind in [MakeupLessonQuestion.Kind.block,.question,.answer] {
+        let skipRevisit = plan?.skipped.contains(DailyCheckGroup.revisit.rawValue) == true
+        let limits = RevisitLimits.saved()
+        if !skipRevisit {
+            revisit += revisitSlice(notes, answered: testedNotes, kind: .note, limit: limits.notes)
+        }
+        for kind in [MakeupLessonQuestion.Kind.block, .question, .answer] {
+            let done = try Set(Int64.fetchAll(db, sql: "SELECT recordId FROM revisit_log WHERE kind=? AND at>=? AND at<?", arguments: [kind.rawValue, start, end]))
+            completed += done.count
+            guard !skipRevisit else { continue }
             let sql: String
             let quota: Int
             switch kind {
@@ -197,14 +242,15 @@ extension AppDatabase {
                 sql = "SELECT id FROM question WHERE createdAt<? AND status='solved' AND solvedAt<? AND (trim(answer)!='' OR answerNoteId IS NOT NULL) ORDER BY id"
                 quota = limits.answers
             }
-            let args: StatementArguments = kind == .answer ? [end,end] : [end]
-            let done = try Set(Int64.fetchAll(db,sql:"SELECT recordId FROM revisit_log WHERE kind=? AND at>=? AND at<?",arguments:[kind.rawValue,start,end]))
-            completed += done.count
-            let ids = try Int64.fetchAll(db,sql:sql,arguments:args)
-            revisit += queue(ids,answered:done,group:.revisit,kind:kind,fallback:quota)
+            guard quota > 0 else { continue }
+            let args: StatementArguments = kind == .answer ? [end, end] : [end]
+            let ids = try Int64.fetchAll(db, sql: sql, arguments: args)
+            revisit += revisitSlice(ids, answered: done, kind: kind, limit: quota)
         }
         revisit = LessonArchive.ordered(revisit)
-        if let target = plan?.due[DailyCheckGroup.revisit.rawValue] { revisit = Array(revisit.prefix(max(0,target-completed))) }
+        if let target = plan?.due[DailyCheckGroup.revisit.rawValue] {
+            revisit = Array(revisit.prefix(max(0, target - completed)))
+        }
         let groups = [
             queue(cards, answered: testedCards, group: .cards, kind: .card,
                   fallback: CardSettings.newPerDay + CardSettings.reviewsPerDay),
@@ -222,7 +268,9 @@ extension AppDatabase {
                 return used[q.lane,default:0] <= (budget.cap(q.lane) ?? 0)
             }
         }
-        return MakeupLessonProgress(questions:questions,reconstructed:true)
+        let hadTaskDayAnswers = !testedCards.isEmpty || !testedHighlights.isEmpty || completed > 0
+        return MakeupLessonProgress(questions: questions, reconstructed: true,
+                                    taskDayAnswered: hadTaskDayAnswers ? true : nil)
     }
 }
 
@@ -239,7 +287,7 @@ extension AppDatabase {
                     return lesson.answers.isEmpty ? (lesson.reconstructed == false ? "原题单" : "重建日课") : "继续补做"
                 }
             }
-            return lesson.answers.isEmpty ? "无有效题目" : "待确认"
+            return (lesson.answers.isEmpty && lesson.taskDayAnswered != true) ? "无有效题目" : "待确认"
         }
     }
 }

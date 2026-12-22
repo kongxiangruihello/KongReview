@@ -123,7 +123,7 @@ extension AppDatabase {
           AND h.deletedAt IS NULL AND h.isDiscarded = 0
         """
 
-    private static func examRetestLatest(_ now: Date) -> Date {
+    static func examRetestLatest(_ now: Date) -> Date {
         Calendar.current.startOfDay(for: now).addingTimeInterval(-Double(examRetestAfterDays - 1) * 86_400)
     }
 

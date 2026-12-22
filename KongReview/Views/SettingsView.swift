@@ -99,7 +99,7 @@ private struct QuickCaptureSettings: View {
 }
 
 private struct ReviewSettings: View {
-    @AppStorage("lesson.targetPercent") private var targetPercent = 80
+    @AppStorage(DailyCheckState.targetPercentKey) private var targetPercent = 80
     @Environment(LibraryStore.self) private var store
     @AppStorage(SettingsKeys.dailyCount) private var dailyCount = 10
     @AppStorage(RevisitLimits.notesKey) private var revisitNotes = 2
@@ -154,8 +154,11 @@ private struct ReviewSettings: View {
             }
 
             Section("打卡") {
-                Stepper("核心日课达标线 \(targetPercent)%",value:$targetPercent,in:1...100)
-                    .onChange(of:targetPercent) { store.refreshDailyCheck() }
+                Stepper("核心日课达标线 \(targetPercent)%", value: $targetPercent, in: 1...100)
+                    .onChange(of: targetPercent) {
+                        store.refreshDailyCheck()
+                        store.onCheckinChanged?()
+                    }
                 // 5.2.2：晚间打卡提醒
                 Toggle("还没打卡时提醒", isOn: $checkinReminder)
                 DatePicker("打卡提醒时间", selection: Binding(

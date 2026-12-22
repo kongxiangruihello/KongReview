@@ -3,6 +3,16 @@ import KongReviewCore
 
 // MARK: - 5.2.0：今日检查
 
+/// 在后台线程执行只读或低优先级工作，并在父任务取消时转发取消信号。
+func runDetachedCancellable<T>(priority: TaskPriority = .utility, _ operation: @escaping () throws -> T) async throws -> T {
+    let worker = Task.detached(priority: priority, operation: operation)
+    return try await withTaskCancellationHandler {
+        try await worker.value
+    } onCancel: {
+        worker.cancel()
+    }
+}
+
 extension LibraryStore {
     /// 各组此刻的进度：回顾与记忆卡取首页统计，重温取今天的重温队列，自测取本周题中今天的份额
     /// 6.0.3：每周自测并入今日试卷，不再单列
@@ -75,8 +85,59 @@ extension LibraryStore {
             rawCheckin = try db.checkinSummary()
             checkinLoadError = nil
         } catch { checkinLoadError = error.localizedDescription; return }
+        let valid = Set(rawCheckin.makeupDays)
+        lessonAvailability = lessonAvailability.filter { valid.contains($0.key) }
+        lessonAvailabilityErrors = lessonAvailabilityErrors.filter { valid.contains($0.key) }
         if rawCheckin.todayChecked != before.todayChecked || rawCheckin.makeupStreak != before.makeupStreak {
             onCheckinChanged?()
+        }
+        refreshLessonAvailability(force: true)
+    }
+
+    /// 统一在 Store 层后台核对可补做日期，单日损坏不影响其余日期，结果同步给界面与晚间提醒。
+    func refreshLessonAvailability(force: Bool = false) {
+        let days = rawCheckin.makeupDays
+        guard !days.isEmpty else {
+            availabilityTask?.cancel()
+            availabilityTask = nil
+            lessonAvailability = [:]
+            lessonAvailabilityErrors = [:]
+            lessonAvailabilityLoading = false
+            return
+        }
+        if !force, !availabilityPending, lessonAvailabilityErrors.isEmpty { return }
+        availabilityTask?.cancel()
+        lessonAvailabilityLoading = true
+        let db = self.db
+        let review = ReviewSessionRecord.load(key: ReviewSessionRecord.key(theme: nil))
+        availabilityTask = Task { [weak self] in
+            var states = [String: String]()
+            var errors = [String: String]()
+            do {
+                for day in days {
+                    try Task.checkCancellation()
+                    do {
+                        states[day] = try await runDetachedCancellable(priority: .utility) {
+                            try db.makeupAvailability(day: day, review: review)
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        errors[day] = error.localizedDescription
+                    }
+                }
+                try Task.checkCancellation()
+                guard let self, self.rawCheckin.makeupDays == days else { return }
+                let previous = self.checkin.makeupStreak
+                self.lessonAvailability = states
+                self.lessonAvailabilityErrors = errors
+                self.lessonAvailabilityLoading = false
+                if previous != self.checkin.makeupStreak { self.onCheckinChanged?() }
+            } catch is CancellationError {
+            } catch {
+                guard let self else { return }
+                self.lessonAvailabilityLoading = false
+            }
         }
     }
 
