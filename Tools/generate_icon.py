@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KongReview 图标生成器（与 KongFetch 同一套扁平风格：蓝色圆角方底 + 白色主体 + 蓝色细节）。
+"""KongReview 图标生成器。默认从 1024 像素主图生成小尺寸图标，旧设计通过 --variant 选择。
 
 用法：
   python3 Tools/generate_icon.py            # 生成默认款到 AppIcon.appiconset
@@ -230,6 +230,10 @@ if __name__ == "__main__":
         if "--menubar" in args:
             out = args[args.index("--menubar") + 1]
             print("menubar icons:", write_menubar(out))
+            sys.exit(0)
+        if "--variant" not in args:
+            with Image.open(os.path.join(OUT, "icon_512x512@2x.png")) as master:
+                write_iconset(master.copy())
             sys.exit(0)
         v = args[args.index("--variant") + 1] if "--variant" in args else DEFAULT
         write_iconset(render(v))
