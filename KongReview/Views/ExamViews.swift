@@ -22,17 +22,9 @@ struct ExamView: View {
     private var loaded: Bool { loadedSession != nil }
     private static let workAnchor = "exam-current-work"
     @State private var reload = 0
-    @State private var revealed = false
-    @State private var myAnswer = ""
-    @State private var noteGrade: SelfTestResult?
-    @State private var fresh: [Highlight] = []
-    @State private var picked: Set<Int64> = []
-    @State private var remark = ""
+    @State private var draft = LessonDraft()
     @State private var tally = MasteryTally()
     @State private var organize: [OrganizeBlockItem] = []
-    /// 6.2：答题时编辑这道题
-    @State private var editRequest: ExamEditRequest?
-    @FocusState private var typing: Bool
 
     var body: some View {
         MakeupHost(navigation: $makeup, backTitle: "返回今日日课") {
@@ -57,7 +49,9 @@ struct ExamView: View {
                     } else if !loaded {
                         ProgressView().frame(maxWidth: .infinity).padding(40)
                     } else if let q = current {
-                        questionView(q).id(q.key)
+                        LessonQuestionView(current: $current, draft: $draft, relearnItem: relearnItem,
+                                           makeupGrade: nil, next: next)
+                            .id(q.key)
                     } else {
                         finished(state)
                     }
@@ -71,9 +65,6 @@ struct ExamView: View {
             }
             .padding(.horizontal, 40).padding(.top, 28).padding(.bottom, 40)
             .frame(maxWidth: 820).frame(maxWidth: .infinity)
-            .sheet(item: $editRequest) { r in
-                ExamEditSheet(request: r) { updated in current = updated }.environment(store)
-            }
         }
         .background(ReviewPalette.page)
         .navigationTitle("今日日课")
@@ -125,10 +116,6 @@ struct ExamView: View {
             proxy.scrollTo(Self.workAnchor, anchor: .top)
             store.examResumeRequested = false
         }
-        // 6.3.2：在原来的编辑窗口里改了记忆卡、摘录，保存后卷面换成改过的内容
-        .onChange(of: store.revision) {
-            if let q = current, let fresh = store.examRefreshed(q), fresh != q { current = fresh }
-        }
         .task(id: "\(store.dailyCheckRevision)|\(store.revisitRevision)") {
             let db = store.db, now = Date(), fresh = ExamFresh.perDay() > 0
             let data = await Task.detached(priority:.utility) {
@@ -160,33 +147,13 @@ struct ExamView: View {
             current = nil
             relearnItem = nil
         }
-        revealed = false
-        myAnswer = ""
-        noteGrade = nil
-        picked = []
-        remark = ""
-        typing = false
-        loadFresh()
+        draft = LessonDraft()
     }
 
     private func next() {
         reload += 1
     }
 
-    private func loadFresh() {
-        switch current {
-        case .question(let q):
-            let text = q.title + "\n" + Markdown.plainText(fromHTML: q.detail)
-            fresh = store.revisitNewHighlights(text: text, since: q.since, excluding: q.highlightIDs, limit: 5)
-        default:
-            fresh = []
-        }
-    }
-
-    /// 在输入框里打字时，单键快捷键失效
-    private func key(_ k: KeyEquivalent) -> KeyboardShortcut? {
-        typing ? nil : KeyboardShortcut(k, modifiers: [])
-    }
 
     // MARK: 页头
 
@@ -259,6 +226,170 @@ struct ExamView: View {
         }
     }
 
+    // MARK: 6.2：做题时随手记
+
+    /// 不离开卷子：摘录用快速录入浮窗（出处沿用这道题的），札记用随手札记浮窗（挂上这道题的摘录）
+    private var jotBar: some View {
+        let ctx = store.examCaptureContext(current)
+        return HStack(spacing: 12) {
+            Image(systemName: "square.and.pencil").foregroundStyle(ReviewPalette.sub)
+            Text("随手记").font(.system(size: 12.5, weight: .medium)).foregroundStyle(ReviewPalette.sub)
+            Button { store.examCaptureHighlight(ctx) } label: { Label("记一条摘录", systemImage: "text.quote") }
+                .help(ctx.source.map { "快速录入浮窗；出处先填《\($0.title)》，剪贴板里新复制的文字自动填入正文" } ?? "快速录入浮窗；剪贴板里新复制的文字自动填入正文")
+            Button { QuickNoteController.shared.show(LibraryStore.examNoteComposer(ctx)) } label: { Label("写一条札记", systemImage: "lightbulb") }
+                .help(ctx.highlight != nil ? "随手札记浮窗；挂上这道题的摘录，也可改为加入已有札记" : "随手札记浮窗")
+            Spacer()
+            Text("浮窗写完收起，日课照旧；别处也可按 \(HotKeyPreset.current.label) 记摘录" + (HotKeyPreset.note == .off ? "" : "、\(HotKeyPreset.note.label) 写札记"))
+                .font(.system(size: 11)).foregroundStyle(ReviewPalette.sub).lineLimit(1).truncationMode(.tail)
+        }
+        .buttonStyle(.link).font(.system(size: 12.5)).handCursor()
+        .padding(.horizontal, 14).padding(.vertical, 9)
+        .background(ReviewPalette.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(ReviewPalette.hair))
+    }
+
+    // MARK: 交卷
+
+    private func finished(_ s: DailyCheckState) -> some View {
+        ReviewCardContainer(padding: 28) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(s.done > 0 ? (store.annotate.left > 0 ? "今天的题答完了，还有文章要标" : "今天的日课做完了") : "今天的日课上没有题")
+                    .font(.system(size: 19, weight: .semibold, design: .serif)).foregroundStyle(ReviewPalette.ink)
+                if s.done > 0 {
+                    Text(summaryLine(s)).font(.system(size: 13.5)).foregroundStyle(ReviewPalette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(s.done > 0 ? "在下面写一句日评，就算打卡。忘了的摘录两天后补练；记忆卡、札记、笔记按各自的间隔回来。"
+                     : "记忆卡、札记、笔记还没到期，摘录也都答过了。可以去题库加几道题：录一条摘录、写一条札记或做几张卡。")
+                    .font(.system(size: 12.5)).foregroundStyle(ReviewPalette.sub).fixedSize(horizontal: false, vertical: true)
+                let relearn = store.examRelearn
+                if relearn.passed + relearn.failed > 0 {
+                    Text("课末再练：过关 \(relearn.passed) 道" + (relearn.failed > 0 ? "，两轮仍没想起 \(relearn.failed) 道（照常补练）" : "") + "。")
+                        .font(.system(size: 12.5)).foregroundStyle(ReviewPalette.ink)
+                }
+                // 6.0.7：设了每天的时长，超出的顺延到明天
+                if paper.deferred > 0, let b = store.examBudget() {
+                    HStack(spacing: 10) {
+                        Text("今天约定的 \(b.minutes) 分钟已经答完，另有 \(paper.deferred) 题顺延到明天。")
+                            .font(.system(size: 12.5)).foregroundStyle(ReviewPalette.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        PillButton(icon: "plus", title: "再做 10 分钟", style: .ghost) {
+                            store.examExtendBudget()
+                            next()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func summaryLine(_ s: DailyCheckState) -> String {
+        var parts = s.rows.filter { $0.done > 0 }.map { "\($0.group.title) \($0.done) \($0.group.unit)" }
+        if tally.total > 0 { parts.append("摘录与札记：记得 \(tally.good)、大致 \(tally.mid)、忘了 \(tally.bad)") }
+        return parts.joined(separator: "；") + "。"
+    }
+
+    private var reportCard: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Text("今日小结").font(.system(size: 18, weight: .semibold, design: .serif)).foregroundStyle(ReviewPalette.ink)
+                Spacer()
+                if current != nil && store.examHandedIn {
+                    Button("收起，接着答") { store.examHandedIn = false }.buttonStyle(.link).font(.system(size: 12)).handCursor()
+                }
+            }
+            DailyScoreSection()
+            // 6.0.5：打卡热力图、补签、走势与常错的题移到成绩册
+            HStack(spacing: 10) {
+                Image(systemName: "chart.line.uptrend.xyaxis").foregroundStyle(ReviewPalette.accent)
+                Text("一年的打卡图、补签、每天的成绩、掌握度走势与常错的题都在成绩册里。")
+                    .font(.system(size: 12.5)).foregroundStyle(ReviewPalette.sub)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                PillButton(icon: "chart.line.uptrend.xyaxis", title: "打开成绩册", style: .ghost) { store.openGradebook() }
+            }
+            .padding(14)
+            .background(ReviewPalette.soft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            if !organize.isEmpty { organizeSection }
+        }
+    }
+
+    private var organizeSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("待整理的笔记 \(organize.count) 段", systemImage: "tray.full")
+                .font(.system(size: 14, weight: .semibold)).foregroundStyle(ReviewPalette.ink)
+            Text("复述题里标为“待整理”的段落；在笔记本里改过这一段，就从这里移除。")
+                .font(.system(size: 12)).foregroundStyle(ReviewPalette.sub)
+            ForEach(organize) { item in
+                Button { store.selection = .notebook(item.notebookId) } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("《\(item.notebookTitle)》" + (item.heading.map { " · " + $0 } ?? ""))
+                            .font(.system(size: 13, weight: .medium)).foregroundStyle(ReviewPalette.ink)
+                        Text(item.opening).font(.system(size: 12.5, design: .serif)).foregroundStyle(ReviewPalette.sub).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).handCursor()
+                .padding(.leading, 10)
+                .overlay(alignment: .leading) { Rectangle().fill(ReviewPalette.hair).frame(width: 2) }
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ReviewPalette.soft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(ReviewPalette.hair))
+    }
+}
+
+struct LessonDraft {
+    var revealed = false
+    var myAnswer = ""
+    var noteGrade: SelfTestResult?
+    var fresh: [Highlight] = []
+    var picked: Set<Int64> = []
+    var remark = ""
+}
+
+/// 两种日课共用题面。补做只提交历史自评，不能推进今日队列。
+struct LessonQuestionView: View {
+    @Environment(LibraryStore.self) private var store
+    @Binding var current: ExamQuestion?
+    @Binding var draft: LessonDraft
+    let relearnItem: ExamRelearnItem?
+    let makeupGrade: ((SelfTestResult) -> Void)?
+    let next: () -> Void
+    /// 6.2：答题时编辑这道题
+    @State private var editRequest: ExamEditRequest?
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        Group {
+            if let q = current { questionView(q).id(q.key) }
+        }
+        .onAppear { loadFresh() }
+        .onChange(of: store.revision) {
+            if let q = current, let fresh = store.examRefreshed(q), fresh != q { current = fresh }
+        }
+        .sheet(item: $editRequest) { r in
+            ExamEditSheet(request: r) { updated in current = updated }.environment(store)
+        }
+    }
+
+    private func loadFresh() {
+        switch current {
+        case .question(let q):
+            let text = q.title + "\n" + Markdown.plainText(fromHTML: q.detail)
+            draft.fresh = store.revisitNewHighlights(text: text, since: q.since, excluding: q.highlightIDs, limit: 5)
+        default:
+            draft.fresh = []
+        }
+    }
+
+    /// 在输入框里打字时，单键快捷键失效
+    private func key(_ k: KeyEquivalent) -> KeyboardShortcut? {
+        typing ? nil : KeyboardShortcut(k, modifiers: [])
+    }
     // MARK: 题
 
     @ViewBuilder
@@ -308,7 +439,7 @@ struct ExamView: View {
     }
 
     private func revealButton(_ title: String = "想好了，展开对照") -> some View {
-        LessonRevealButton(title: title, typing: typing) { revealed = true; typing = false }
+        LessonRevealButton(title: title, typing: typing) { draft.revealed = true; typing = false }
     }
 
     private func think(_ text: String) -> some View {
@@ -326,25 +457,29 @@ struct ExamView: View {
         return VStack(alignment: .leading, spacing: 14) {
             ReviewCardContainer(padding: 24) {
                 badge(.card, "作答题", "牌组 " + c.deck)
-                CardWebView(front: f.front, back: revealed ? f.back : nil, store: store, css: store.cardCSS(for: c))
-                    .frame(height: revealed ? 260 : 190)
+                CardWebView(front: f.front, back: draft.revealed ? f.back : nil, store: store, css: store.cardCSS(for: c))
+                    .frame(height: draft.revealed ? 260 : 190)
                     .padding(.top, 10)
-                if !revealed {
-                    TextField("我的回答（可不写）", text: $myAnswer, axis: .vertical)
+                if !draft.revealed {
+                    TextField("我的回答（可不写）", text: $draft.myAnswer, axis: .vertical)
                         .lineLimit(1...4).textFieldStyle(.roundedBorder).focused($typing)
                         .padding(.top, 10)
                     revealButton("显示答案")
-                } else if !myAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text("我的回答：" + myAnswer).font(.system(size: 13)).foregroundStyle(ReviewPalette.sub)
+                } else if !draft.myAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("我的回答：" + draft.myAnswer).font(.system(size: 13)).foregroundStyle(ReviewPalette.sub)
                         .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
                     // 6.2.2：记忆卡也对照要点（以背面为准）
                     if let m = cardMatch(c) { ideaUnitsPanel(m) }
                 }
             }
-            if revealed {
+            if draft.revealed {
                 HStack(spacing: 10) {
                     ForEach(CardAnswer.allCases, id: \.self) { a in
                         PillButton(title: a.label, key: "\(a.rawValue)", style: a == .good ? .primary : .normal) {
+                            if let makeupGrade {
+                                makeupGrade(SelfTestResult(card: a))
+                                return
+                            }
                             calibrate(.card, c.id, cardMatch(c), SelfTestResult(card: a))
                             store.examAnswerCard(c, a); next()
                         }
@@ -398,7 +533,7 @@ struct ExamView: View {
                         Text("这段话出自哪本书？作者是谁？大致在什么位置？").font(.system(size: 14, weight: .medium)).foregroundStyle(ReviewPalette.ink)
                     case .gist:
                         Text(cite(h)).font(.system(size: 18, weight: .semibold, design: .serif)).foregroundStyle(ReviewPalette.ink)
-                        if !note.isEmpty, !revealed {
+                        if !note.isEmpty, !draft.revealed {
                             Text("按语：" + note).font(.system(size: 13.5)).foregroundStyle(ReviewPalette.sub).fixedSize(horizontal: false, vertical: true)
                         }
                         Text("这一处原文说了什么？").font(.system(size: 14, weight: .medium)).foregroundStyle(ReviewPalette.ink)
@@ -406,7 +541,7 @@ struct ExamView: View {
                         let opening = text.replacingOccurrences(of: "\n", with: " ")
                         Text("开头：" + (opening.count > 10 ? String(opening.prefix(10)) + "……" : opening))
                             .font(.system(size: 18, design: .serif)).foregroundStyle(ReviewPalette.ink)
-                        if !note.isEmpty, !revealed {
+                        if !note.isEmpty, !draft.revealed {
                             Text("按语：" + note).font(.system(size: 13.5)).foregroundStyle(ReviewPalette.sub).fixedSize(horizontal: false, vertical: true)
                         }
                         if !h.tags.isEmpty {
@@ -416,7 +551,7 @@ struct ExamView: View {
                     }
                 }
                 .padding(.top, 14)
-                if revealed {
+                if draft.revealed {
                     Divider().padding(.vertical, 14)
                     if mode == .source {
                         Text(cite(h).isEmpty ? "（没有出处信息）" : cite(h))
@@ -427,26 +562,28 @@ struct ExamView: View {
                     }
                     // 6.3.6：展开后译文、按语也照回顾里的样子显示（此前日课上不显示译文，出处题不显示按语）
                     highlightExtras(h)
-                    if !myAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text("我的回答：" + myAnswer).font(.system(size: 13)).foregroundStyle(ReviewPalette.sub)
+                    if !draft.myAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("我的回答：" + draft.myAnswer).font(.system(size: 13)).foregroundStyle(ReviewPalette.sub)
                             .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
                     }
                     if relearnItem == nil, let m = highlightMatch(h, mode) { ideaUnitsPanel(m) }
                 } else {
                     // 6.0.7：先写下来再对照（可不写）
-                    TextField(mode == .source ? "我的回答：书名、作者、大致位置（可不写）" : "我的回答：这一处说了什么（可不写）", text: $myAnswer, axis: .vertical)
+                    TextField(mode == .source ? "我的回答：书名、作者、大致位置（可不写）" : "我的回答：这一处说了什么（可不写）", text: $draft.myAnswer, axis: .vertical)
                         .lineLimit(1...4).textFieldStyle(.roundedBorder).focused($typing)
                         .padding(.top, 12)
                     revealButton()
                 }
             }
-            if revealed, let item = relearnItem {
+            if draft.revealed, let makeupGrade {
+                gradeButtons(makeupGrade)
+            } else if draft.revealed, let item = relearnItem {
                 VStack(alignment: .leading, spacing: 8) {
                     gradeButtons { r in store.examRelearnAnswer(item, passed: r == .remembered); next() }
                     Text("课末再练：答“记得”才算过关；没过的排到后面再练一轮。这一次不记入掌握度。")
                         .font(.system(size: 11.5)).foregroundStyle(ReviewPalette.sub)
                 }
-            } else if revealed {
+            } else if draft.revealed {
                 VStack(alignment: .leading, spacing: 8) {
                     gradeButtons { r in calibrate(.highlight, h.id, highlightMatch(h, mode), r); store.examAnswerHighlight(h, mode: mode, result: r); next() }
                     HStack(spacing: 14) {
@@ -473,32 +610,10 @@ struct ExamView: View {
         }
     }
 
-    // MARK: 6.2：做题时随手记
-
-    /// 不离开卷子：摘录用快速录入浮窗（出处沿用这道题的），札记用随手札记浮窗（挂上这道题的摘录）
-    private var jotBar: some View {
-        let ctx = store.examCaptureContext(current)
-        return HStack(spacing: 12) {
-            Image(systemName: "square.and.pencil").foregroundStyle(ReviewPalette.sub)
-            Text("随手记").font(.system(size: 12.5, weight: .medium)).foregroundStyle(ReviewPalette.sub)
-            Button { store.examCaptureHighlight(ctx) } label: { Label("记一条摘录", systemImage: "text.quote") }
-                .help(ctx.source.map { "快速录入浮窗；出处先填《\($0.title)》，剪贴板里新复制的文字自动填入正文" } ?? "快速录入浮窗；剪贴板里新复制的文字自动填入正文")
-            Button { QuickNoteController.shared.show(LibraryStore.examNoteComposer(ctx)) } label: { Label("写一条札记", systemImage: "lightbulb") }
-                .help(ctx.highlight != nil ? "随手札记浮窗；挂上这道题的摘录，也可改为加入已有札记" : "随手札记浮窗")
-            Spacer()
-            Text("浮窗写完收起，日课照旧；别处也可按 \(HotKeyPreset.current.label) 记摘录" + (HotKeyPreset.note == .off ? "" : "、\(HotKeyPreset.note.label) 写札记"))
-                .font(.system(size: 11)).foregroundStyle(ReviewPalette.sub).lineLimit(1).truncationMode(.tail)
-        }
-        .buttonStyle(.link).font(.system(size: 12.5)).handCursor()
-        .padding(.horizontal, 14).padding(.vertical, 9)
-        .background(ReviewPalette.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(ReviewPalette.hair))
-    }
-
     // MARK: 6.2：对照要点
 
     private var writtenAnswer: String? {
-        let t = myAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = draft.myAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : t
     }
 
@@ -594,10 +709,10 @@ struct ExamView: View {
                 badge(.note, "论证题", n.lastReviewedAt == nil ? "第一次做" : "")
                 Text(n.title).font(.system(size: 22, weight: .semibold, design: .serif)).foregroundStyle(ReviewPalette.ink)
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.top, 14)
-                if revealed {
+                if draft.revealed {
                     VStack(alignment: .leading, spacing: 12) {
-                        if !myAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text("我的回答：" + myAnswer).font(.system(size: 13)).foregroundStyle(ReviewPalette.sub)
+                        if !draft.myAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text("我的回答：" + draft.myAnswer).font(.system(size: 13)).foregroundStyle(ReviewPalette.sub)
                                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         }
                         if plain(n.body).isEmpty {
@@ -615,18 +730,20 @@ struct ExamView: View {
                 } else {
                     think("为什么这么看？依据是哪些材料？想好了再展开正文对照。")
                     // 6.2.2：先写下来再对照（可不写）
-                    TextField("我的回答：理由与依据（可不写）", text: $myAnswer, axis: .vertical)
+                    TextField("我的回答：理由与依据（可不写）", text: $draft.myAnswer, axis: .vertical)
                         .lineLimit(1...5).textFieldStyle(.roundedBorder).focused($typing).padding(.top, 12)
                     revealButton()
                 }
             }
-            if revealed, let item = relearnItem {
+            if draft.revealed, let makeupGrade {
+                gradeButtons(makeupGrade)
+            } else if draft.revealed, let item = relearnItem {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("课末再练：理由与依据这回想起来了吗？").font(.system(size: 13.5, weight: .medium)).foregroundStyle(ReviewPalette.ink)
                     gradeButtons { r in store.examRelearnAnswer(item, passed: r == .remembered); next() }
                 }
-            } else if revealed {
-                if let g = noteGrade {
+            } else if draft.revealed {
+                if let g = draft.noteGrade {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("已记：\(g.title)。还这么看吗？").font(.system(size: 13.5, weight: .medium)).foregroundStyle(ReviewPalette.ink)
                         choices([
@@ -638,7 +755,7 @@ struct ExamView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("理由与依据想起来多少？").font(.system(size: 13.5, weight: .medium)).foregroundStyle(ReviewPalette.ink)
-                        gradeButtons { r in calibrate(.note, n.id, noteMatch(n), r); noteGrade = r }
+                        gradeButtons { r in calibrate(.note, n.id, noteMatch(n), r); draft.noteGrade = r }
                     }
                 }
             }
@@ -666,9 +783,9 @@ struct ExamView: View {
                 Text("《\(k.notebookTitle)》" + (k.heading.map { " · " + $0 } ?? ""))
                     .font(.system(size: 22, weight: .semibold, design: .serif)).foregroundStyle(ReviewPalette.ink)
                     .fixedSize(horizontal: false, vertical: true).padding(.top, 14)
-                if revealed {
-                    if !myAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text("我的回答：" + myAnswer).font(.system(size: 13)).foregroundStyle(ReviewPalette.sub)
+                if draft.revealed {
+                    if !draft.myAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("我的回答：" + draft.myAnswer).font(.system(size: 13)).foregroundStyle(ReviewPalette.sub)
                             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.top, 12)
                     }
                     RichWebText(text: Markdown.richHTML(k.text), style: .preview, slot: "exam-block").padding(.top, 16)
@@ -677,17 +794,23 @@ struct ExamView: View {
                     Text("这一段开头：" + k.opening).font(.system(size: 14, design: .serif)).foregroundStyle(ReviewPalette.sub).padding(.top, 10)
                     think("先合上想一想：这一段说了什么？要点是哪几条？想好了再展开对照。")
                     // 6.2.2：先写下来再对照（可不写）
-                    TextField("我的回答：这一段的要点（可不写）", text: $myAnswer, axis: .vertical)
+                    TextField("我的回答：这一段的要点（可不写）", text: $draft.myAnswer, axis: .vertical)
                         .lineLimit(1...5).textFieldStyle(.roundedBorder).focused($typing).padding(.top, 12)
                     revealButton("展开这一段")
                 }
             }
-            if revealed, let item = relearnItem {
+            if draft.revealed, let makeupGrade {
+                choices([
+                    ("1", "已吸收", "checkmark", "能说出要点", { makeupGrade(SelfTestResult(block: .absorbed)) }),
+                    ("2", "需重读", "arrow.uturn.backward", "说不出或说错", { makeupGrade(SelfTestResult(block: .reread)) }),
+                    ("3", "待整理", "tray.full", "内容有待整理", { makeupGrade(SelfTestResult(block: .organize)) }),
+                ])
+            } else if draft.revealed, let item = relearnItem {
                 choices([
                     ("1", "记起来了", "checkmark", "过关", { store.examRelearnAnswer(item, passed: true); next() }),
                     ("2", "还是想不起", "arrow.uturn.backward", "排到后面再练一轮；明天以后按“需重读”的间隔回来", { store.examRelearnAnswer(item, passed: false); next() }),
                 ])
-            } else if revealed {
+            } else if draft.revealed {
                 choices([
                     ("1", "已吸收", "checkmark", "能说出要点；下次在 \(AppDatabase.nextNoteInterval(after: k.intervalDays)) 天后", { calibrate(.block, k.id, blockMatch(k), SelfTestResult(block: .absorbed)); store.examAnswerBlock(k, .absorbed); next() }),
                     ("2", "需重读", "arrow.uturn.backward", "说不出或说错；\(AppDatabase.blockRereadDays) 天后再来", { calibrate(.block, k.id, blockMatch(k), SelfTestResult(block: .reread)); store.examAnswerBlock(k, .reread); next() }),
@@ -711,37 +834,45 @@ struct ExamView: View {
                         .font(.system(size: 13.5)).foregroundStyle(ReviewPalette.sub)
                         .fixedSize(horizontal: false, vertical: true).padding(.top, 10)
                 }
-                TextField("先写一句：现在的答案或线索（会记进问题说明末尾，带上日期；可不写）", text: $remark, axis: .vertical)
+                TextField(makeupGrade == nil ? "先写一句：现在的答案或线索（会记进问题说明末尾，带上日期；可不写）" : "先写一句：现在的答案或线索（可不写）", text: $draft.remark, axis: .vertical)
                     .lineLimit(1...4).textFieldStyle(.roundedBorder).focused($typing).padding(.top, 14)
-                if !revealed { revealButton("看看新材料") }
+                if !draft.revealed { revealButton("看看新材料") }
             }
-            if revealed {
+            if draft.revealed {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("上次以来新录、可能相关的摘录（勾选后选“有新线索”即挂上）")
+                    Text(makeupGrade == nil ? "上次以来新录、可能相关的摘录（勾选后选“有新线索”即挂上）" : "上次以来新录、可能相关的摘录")
                         .font(.system(size: 13, weight: .semibold)).foregroundStyle(ReviewPalette.ink)
-                    if fresh.isEmpty {
+                    if draft.fresh.isEmpty {
                         Text(store.relatedIndex == nil ? "正在建立相关摘录索引…" : "没有找到用词相近的新摘录。")
                             .font(.system(size: 12.5)).foregroundStyle(ReviewPalette.sub)
                     }
-                    ForEach(fresh, id: \.id) { h in
-                        Toggle(isOn: Binding(get: { h.id.map(picked.contains) ?? false },
-                                             set: { on in if let id = h.id { if on { picked.insert(id) } else { picked.remove(id) } } })) {
+                    ForEach(draft.fresh, id: \.id) { h in
+                        if makeupGrade != nil {
                             quoteRow(h)
+                        } else {
+                            Toggle(isOn: Binding(get: { h.id.map(draft.picked.contains) ?? false },
+                                                 set: { on in if let id = h.id { if on { draft.picked.insert(id) } else { draft.picked.remove(id) } } })) {
+                                quoteRow(h)
+                            }
+                            .toggleStyle(.checkbox)
                         }
-                        .toggleStyle(.checkbox)
                     }
                 }
                 .padding(18)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(ReviewPalette.soft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(ReviewPalette.hair))
-                choices([
-                    ("1", "有新线索", "magnifyingglass", picked.isEmpty ? "可先勾选材料或写一句" : "挂上 \(picked.count) 条材料", {
-                        store.revisitQuestion(q.id, .lead, highlightIDs: Array(picked), remark: remark); next()
-                    }),
-                    ("2", "写解答", "checkmark.circle", "打开问题写解答", { store.revisitQuestion(q.id, .answer) }),
-                    ("3", "还没有", "clock", "下周再来", { store.revisitQuestion(q.id, .notyet, remark: remark); next() }),
-                ])
+                if let makeupGrade {
+                    gradeButtons(makeupGrade)
+                } else {
+                    choices([
+                        ("1", "有新线索", "magnifyingglass", draft.picked.isEmpty ? "可先勾选材料或写一句" : "挂上 \(draft.picked.count) 条材料", {
+                            store.revisitQuestion(q.id, .lead, highlightIDs: Array(draft.picked), remark: draft.remark); next()
+                        }),
+                        ("2", "写解答", "checkmark.circle", "打开问题写解答", { store.revisitQuestion(q.id, .answer) }),
+                        ("3", "还没有", "clock", "下周再来", { store.revisitQuestion(q.id, .notyet, remark: draft.remark); next() }),
+                    ])
+                }
             }
         }
     }
@@ -754,14 +885,14 @@ struct ExamView: View {
                 badge(.question, "解答题", a.reviewCount == 0 ? "第一次做" : "")
                 Text(a.title).font(.system(size: 22, weight: .semibold, design: .serif)).foregroundStyle(ReviewPalette.ink)
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.top, 14)
-                if !revealed {
+                if !draft.revealed {
                     think("这个问题当初是怎么解决的？答案是什么、依据是哪些材料？想好了再展开对照。")
-                    TextField("我的回答（可不写）", text: $myAnswer, axis: .vertical)
+                    TextField("我的回答（可不写）", text: $draft.myAnswer, axis: .vertical)
                         .lineLimit(1...5).textFieldStyle(.roundedBorder).focused($typing).padding(.top, 12)
                     revealButton("展开我的解答")
                 } else {
-                    if !myAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text("我的回答：" + myAnswer).font(.system(size: 13)).foregroundStyle(ReviewPalette.sub)
+                    if !draft.myAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("我的回答：" + draft.myAnswer).font(.system(size: 13)).foregroundStyle(ReviewPalette.sub)
                             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.top, 10)
                     }
                     Divider().padding(.vertical, 14)
@@ -779,10 +910,12 @@ struct ExamView: View {
                     if relearnItem == nil, let m = answerMatch(a) { ideaUnitsPanel(m) }
                 }
             }
-            if revealed {
+            if draft.revealed {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("答案想起来多少？").font(.system(size: 13.5, weight: .medium)).foregroundStyle(ReviewPalette.ink)
-                    if let item = relearnItem {
+                    if let makeupGrade {
+                        gradeButtons(makeupGrade)
+                    } else if let item = relearnItem {
                         gradeButtons { r in store.examRelearnAnswer(item, passed: r == .remembered); next() }
                     } else {
                         gradeButtons { r in calibrate(.answer, a.id, answerMatch(a), r); store.examAnswerQuestionAnswer(a, result: r); next() }
@@ -815,98 +948,5 @@ struct ExamView: View {
                 Text(item.3).font(.system(size: 11)).foregroundStyle(ReviewPalette.sub).padding(.leading, 4)
             }
         }
-    }
-
-    // MARK: 交卷
-
-    private func finished(_ s: DailyCheckState) -> some View {
-        ReviewCardContainer(padding: 28) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(s.done > 0 ? (store.annotate.left > 0 ? "今天的题答完了，还有文章要标" : "今天的日课做完了") : "今天的日课上没有题")
-                    .font(.system(size: 19, weight: .semibold, design: .serif)).foregroundStyle(ReviewPalette.ink)
-                if s.done > 0 {
-                    Text(summaryLine(s)).font(.system(size: 13.5)).foregroundStyle(ReviewPalette.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Text(s.done > 0 ? "在下面写一句日评，就算打卡。忘了的摘录两天后补练；记忆卡、札记、笔记按各自的间隔回来。"
-                     : "记忆卡、札记、笔记还没到期，摘录也都答过了。可以去题库加几道题：录一条摘录、写一条札记或做几张卡。")
-                    .font(.system(size: 12.5)).foregroundStyle(ReviewPalette.sub).fixedSize(horizontal: false, vertical: true)
-                let relearn = store.examRelearn
-                if relearn.passed + relearn.failed > 0 {
-                    Text("课末再练：过关 \(relearn.passed) 道" + (relearn.failed > 0 ? "，两轮仍没想起 \(relearn.failed) 道（照常补练）" : "") + "。")
-                        .font(.system(size: 12.5)).foregroundStyle(ReviewPalette.ink)
-                }
-                // 6.0.7：设了每天的时长，超出的顺延到明天
-                if paper.deferred > 0, let b = store.examBudget() {
-                    HStack(spacing: 10) {
-                        Text("今天约定的 \(b.minutes) 分钟已经答完，另有 \(paper.deferred) 题顺延到明天。")
-                            .font(.system(size: 12.5)).foregroundStyle(ReviewPalette.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        PillButton(icon: "plus", title: "再做 10 分钟", style: .ghost) {
-                            store.examExtendBudget()
-                            next()
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func summaryLine(_ s: DailyCheckState) -> String {
-        var parts = s.rows.filter { $0.done > 0 }.map { "\($0.group.title) \($0.done) \($0.group.unit)" }
-        if tally.total > 0 { parts.append("摘录与札记：记得 \(tally.good)、大致 \(tally.mid)、忘了 \(tally.bad)") }
-        return parts.joined(separator: "；") + "。"
-    }
-
-    private var reportCard: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Text("今日小结").font(.system(size: 18, weight: .semibold, design: .serif)).foregroundStyle(ReviewPalette.ink)
-                Spacer()
-                if current != nil && store.examHandedIn {
-                    Button("收起，接着答") { store.examHandedIn = false }.buttonStyle(.link).font(.system(size: 12)).handCursor()
-                }
-            }
-            DailyScoreSection()
-            // 6.0.5：打卡热力图、补签、走势与常错的题移到成绩册
-            HStack(spacing: 10) {
-                Image(systemName: "chart.line.uptrend.xyaxis").foregroundStyle(ReviewPalette.accent)
-                Text("一年的打卡图、补签、每天的成绩、掌握度走势与常错的题都在成绩册里。")
-                    .font(.system(size: 12.5)).foregroundStyle(ReviewPalette.sub)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                PillButton(icon: "chart.line.uptrend.xyaxis", title: "打开成绩册", style: .ghost) { store.openGradebook() }
-            }
-            .padding(14)
-            .background(ReviewPalette.soft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            if !organize.isEmpty { organizeSection }
-        }
-    }
-
-    private var organizeSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("待整理的笔记 \(organize.count) 段", systemImage: "tray.full")
-                .font(.system(size: 14, weight: .semibold)).foregroundStyle(ReviewPalette.ink)
-            Text("复述题里标为“待整理”的段落；在笔记本里改过这一段，就从这里移除。")
-                .font(.system(size: 12)).foregroundStyle(ReviewPalette.sub)
-            ForEach(organize) { item in
-                Button { store.selection = .notebook(item.notebookId) } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("《\(item.notebookTitle)》" + (item.heading.map { " · " + $0 } ?? ""))
-                            .font(.system(size: 13, weight: .medium)).foregroundStyle(ReviewPalette.ink)
-                        Text(item.opening).font(.system(size: 12.5, design: .serif)).foregroundStyle(ReviewPalette.sub).lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).handCursor()
-                .padding(.leading, 10)
-                .overlay(alignment: .leading) { Rectangle().fill(ReviewPalette.hair).frame(width: 2) }
-            }
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ReviewPalette.soft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(ReviewPalette.hair))
     }
 }
