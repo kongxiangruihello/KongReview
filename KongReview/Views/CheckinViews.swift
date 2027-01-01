@@ -101,16 +101,13 @@ struct StreakBreakPrompt: View {
 /// 日课首页、今日日课和成绩册共用的补签入口。
 struct MakeupCard: View {
     @Environment(LibraryStore.self) private var store
-    @State private var picked: String?
-    @State private var justDone: (day: String, streak: Int)?
-    @Binding var lesson: MakeupLessonRequest?
-    @State private var returnToToday = false
+    @Binding var navigation: MakeupNavigation
 
     var body: some View {
         let summary = store.checkin
-        if justDone != nil || !summary.makeupDays.isEmpty {
+        if navigation.justDone != nil || !summary.makeupDays.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                if let done = justDone {
+                if let done = navigation.justDone {
                     HStack {
                         Label("已补签 \(Self.dateLabel(done.day)) · 连续打卡 \(done.streak) 天",
                               systemImage: "checkmark.seal.fill")
@@ -123,11 +120,11 @@ struct MakeupCard: View {
                     }
                 }
                 if !summary.makeupDays.isEmpty {
-                    let selected = picked.flatMap { summary.makeupDays.contains($0) ? $0 : nil } ?? Self.defaultDay(summary)
+                    let selected = navigation.picked.flatMap { summary.makeupDays.contains($0) ? $0 : nil } ?? Self.defaultDay(summary)
                     dateList(summary, selected: selected)
                     if let day = selected {
                         Button {
-                            lesson = MakeupLessonRequest(day: day)
+                            navigation.request = MakeupLessonRequest(day: day)
                         } label: {
                             Label("补做 \(Self.dateLabel(day)) 的日课", systemImage: "list.clipboard")
                         }
@@ -139,21 +136,6 @@ struct MakeupCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(ReviewPalette.pendingSoft.opacity(0.55), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(ReviewPalette.pending.opacity(0.55)))
-            .onChange(of: lesson?.day) { _, day in
-                if let day { picked = day }
-            }
-            .sheet(item: $lesson, onDismiss: {
-                guard returnToToday else { return }
-                returnToToday = false
-                store.resumeExamAfterMakeup()
-            }) { request in
-                MakeupLessonView(day: request.day) {
-                    justDone = (request.day, store.checkin.current)
-                    picked = Self.defaultDay(store.checkin)
-                    returnToToday = picked == nil
-                    lesson = nil
-                }
-            }
         }
     }
 
@@ -162,7 +144,7 @@ struct MakeupCard: View {
             Label("可补签 \(summary.makeupDays.count) 天", systemImage: "calendar.badge.plus")
                 .font(.system(size: 17, weight: .semibold)).foregroundStyle(ReviewPalette.ink)
             ForEach(summary.makeupDays, id: \.self) { day in
-                Button { picked = day } label: {
+                Button { navigation.picked = day } label: {
                     dateRow(day, selected: day == selected, streak: summary.makeupStreak[day] ?? 0)
                 }
                 .buttonStyle(.plain).handCursor()

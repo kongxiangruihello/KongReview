@@ -4,9 +4,15 @@ import KongReviewCore
 
 struct HomeView: View {
     @Environment(LibraryStore.self) private var store
-    @State private var makeupLesson: MakeupLessonRequest?
+    @State private var makeup = MakeupNavigation()
 
     var body: some View {
+        MakeupHost(navigation: $makeup, backTitle: "返回日课首页") {
+            home
+        }
+    }
+
+    private var home: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
@@ -27,7 +33,7 @@ struct HomeView: View {
                              onFocus: {})
 
                 // 6.3.5：有可以补签的日子，最显眼处补签
-                MakeupCard(lesson: $makeupLesson)
+                MakeupCard(navigation: $makeup)
 
                 // 5.2.2：连续打卡中断时记一句原因
                 StreakBreakPrompt()
@@ -80,7 +86,7 @@ struct HomeView: View {
                 Button("打开成绩册") { store.openGradebook() }
                     .buttonStyle(.link).font(.system(size: 12.5)).handCursor()
             }
-            CheckinHeatmap(summary: store.checkin, lesson: $makeupLesson)
+            CheckinHeatmap(summary: store.checkin, lesson: $makeup.request)
         }
         .padding(.horizontal, 22).padding(.vertical, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
