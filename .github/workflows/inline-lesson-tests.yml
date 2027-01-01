@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: kr-scale-${{ github.ref }}
+  group: kr-inline-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   mac:
