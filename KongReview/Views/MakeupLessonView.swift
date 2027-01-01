@@ -6,10 +6,70 @@ struct MakeupLessonRequest: Identifiable {
     var id: String { day }
 }
 
+struct MakeupNavigation {
+    var request: MakeupLessonRequest?
+    var picked: String?
+    var justDone: (day: String, streak: Int)?
+}
+
+struct MakeupHost<Content: View>: View {
+    @Environment(LibraryStore.self) private var store
+    @Binding var navigation: MakeupNavigation
+    let backTitle: String
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if let request = navigation.request {
+            MakeupLessonView(day: request.day, backTitle: backTitle) {
+                navigation.picked = request.day
+                navigation.request = nil
+            } onDone: {
+                let summary = store.checkin
+                navigation.justDone = (request.day, summary.current)
+                navigation.picked = MakeupCard.defaultDay(summary)
+                navigation.request = nil
+                if navigation.picked == nil { store.resumeExamAfterMakeup() }
+            }
+            .id(request.day)
+        } else {
+            content()
+        }
+    }
+}
+
+struct LessonRevealButton: View {
+    let title: String
+    let typing: Bool
+    let action: () -> Void
+
+    var body: some View {
+        PillButton(icon: "chevron.down", title: title, key: "空格", style: .primary) { action() }
+            .keyboardShortcut(typing ? nil : KeyboardShortcut(.space, modifiers: []))
+            .padding(.top, 14)
+    }
+}
+
+struct LessonGradeButtons: View {
+    let typing: Bool
+    let grade: (SelfTestResult) -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach([SelfTestResult.remembered, .partly, .forgot], id: \.rawValue) { r in
+                PillButton(title: r.title, key: "\(r.rawValue)", style: r == .remembered ? .primary : .normal) { grade(r) }
+                    .keyboardShortcut(typing ? nil : KeyboardShortcut(KeyEquivalent(Character("\(r.rawValue)")), modifiers: []))
+            }
+            Spacer()
+        }
+    }
+}
+
 struct MakeupLessonView: View {
     @Environment(LibraryStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
     let day: String
+    let backTitle: String
+    let onBack: () -> Void
+    @FocusState private var typing: Bool
     let onDone: () -> Void
 
     @State private var lesson: MakeupLessonProgress?
@@ -18,56 +78,80 @@ struct MakeupLessonView: View {
     @State private var answer = ""
     @State private var score: SelfScore?
     @State private var note = ""
+    @State private var retry = 0
     @State private var error: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("补做日课 · \(MakeupCard.dateLabel(day))").font(.title2.bold())
-                Spacer()
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
+        ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text("补做日课").font(.system(size: 24, weight: .semibold, design: .serif))
+                            .foregroundStyle(ReviewPalette.ink)
+                        Text(MakeupCard.dateLabel(day)).font(.system(size: 13)).foregroundStyle(ReviewPalette.sub)
+                        Spacer()
+                        PillButton(icon: "chevron.left", title: backTitle, style: .ghost) { onBack() }
+                    }
+                    .id("makeup-top")
                     if let lesson {
                         if !lesson.questions.isEmpty || (lesson.waived?.isEmpty == false) {
-                            Text(lesson.reconstructed == false ? "原日课题单" : "重建日课 · 依据可用历史资料").foregroundStyle(.secondary)
-                            if let n = lesson.waived?.count, n > 0 {
-                                Text("原待补 \(n + lesson.questions.count) 题 · 已失效 \(n) 题，单独记录并豁免").foregroundStyle(.orange)
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text(lesson.reconstructed == false ? "原日课题单" : "重建日课 · 依据可用历史资料")
+                                    Spacer()
+                                    Text("已做 \(lesson.answers.count) / \(lesson.questions.count)").monospacedDigit()
+                                }
+                                .font(.system(size: 14)).foregroundStyle(ReviewPalette.sub)
+                                if !lesson.questions.isEmpty {
+                                    ProgressView(value: Double(lesson.answers.count), total: Double(lesson.questions.count))
+                                }
+                                if let n = lesson.waived?.count, n > 0 {
+                                    Text("原待补 \(n + lesson.questions.count) 题 · 已失效 \(n) 题，单独记录并豁免")
+                                        .foregroundStyle(ReviewPalette.pending)
+                                }
                             }
                         }
                         if let question = lesson.next, let content {
-                            Text("第 \(lesson.answers.count + 1) / \(lesson.questions.count) 题")
-                                .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                            questionBody(content)
-                            TextField("我的回答（可选）", text: $answer, axis: .vertical)
-                                .lineLimit(2...5).textFieldStyle(.roundedBorder)
-                            if revealed {
-                                HStack {
-                                    gradeButton(.remembered, question: question)
-                                    gradeButton(.partly, question: question)
-                                    gradeButton(.forgot, question: question)
+                            ReviewCardContainer(padding: 24) {
+                                questionBody(content)
+                                if !revealed {
+                                    TextField("我的回答（可不写）", text: $answer, axis: .vertical)
+                                        .lineLimit(1...4).textFieldStyle(.roundedBorder).focused($typing)
+                                        .padding(.top, 10)
+                                    LessonRevealButton(title: "想好了，展开对照", typing: typing) {
+                                        typing = false
+                                        revealed = true
+                                    }
+                                } else if !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    Text("我的回答：" + answer).font(.system(size: 13)).foregroundStyle(ReviewPalette.sub)
+                                        .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
                                 }
-                            } else {
-                                Button("想好了，展开对照") { revealed = true }.buttonStyle(.borderedProminent)
+                            }
+                            .id(lesson.answers.count)
+                            if revealed {
+                                LessonGradeButtons(typing: typing) { grade($0, question: question) }
                             }
                         } else if lesson.next == nil {
-                            finishForm(lesson)
+                            ReviewCardContainer(padding: 24) { finishForm(lesson) }
                         }
                     } else if error == nil {
-                        ProgressView()
+                        ProgressView().frame(maxWidth: .infinity).padding(40)
                     }
                     if let error {
                         Text(error).foregroundStyle(ReviewPalette.pending)
-                        Button("重新载入") { Task { await load() } }
+                        Button("重新载入") { retry += 1 }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 40).padding(.top, 28).padding(.bottom, 40)
+                .frame(maxWidth: 820).frame(maxWidth: .infinity)
+            }
+            .onChange(of: lesson?.answers.count) {
+                proxy.scrollTo("makeup-top", anchor: .top)
             }
         }
-        .padding(22)
-        .frame(minWidth: 560, idealWidth: 680, minHeight: 410, idealHeight: 580)
-        .task { await load() }
+        .background(ReviewPalette.page)
+        .navigationTitle("补做日课 · \(MakeupCard.dateLabel(day))")
+        .task(id: retry) { await load() }
     }
 
     @ViewBuilder private func questionBody(_ content: MakeupLessonContent) -> some View {
@@ -111,18 +195,15 @@ struct MakeupLessonView: View {
         }
     }
 
-    private func gradeButton(_ result: SelfTestResult, question: MakeupLessonQuestion) -> some View {
-        Button(result.title) {
-            do {
-                guard !store.fullBackupBusy else { throw CheckinMakeupError(message: "正在处理完整备份，请稍后再试。") }
-                lesson = try store.db.answerMakeupLesson(day: day, question: question, result: result)
-                store.lessonAvailability[day] = lesson?.isComplete == true ? "待确认" : "继续补做"
-                store.dailyCheckRevision += 1
-                error = nil
-                try loadQuestion()
-            } catch { self.error = error.localizedDescription }
-        }
-        .buttonStyle(.bordered)
+    private func grade(_ result: SelfTestResult, question: MakeupLessonQuestion) {
+        do {
+            guard !store.fullBackupBusy else { throw CheckinMakeupError(message: "正在处理完整备份，请稍后再试。") }
+            lesson = try store.db.answerMakeupLesson(day: day, question: question, result: result)
+            store.lessonAvailability[day] = lesson?.isComplete == true ? "待确认" : "继续补做"
+            store.dailyCheckRevision += 1
+            error = nil
+            try loadQuestion()
+        } catch { self.error = error.localizedDescription }
     }
 
     private func finishForm(_ lesson: MakeupLessonProgress) -> some View {

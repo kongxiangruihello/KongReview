@@ -8,7 +8,7 @@ import KongReviewCore
 
 struct ExamView: View {
     @Environment(LibraryStore.self) private var store
-    @State private var makeupLesson: MakeupLessonRequest?
+    @State private var makeup = MakeupNavigation()
     @State private var paper = ExamPaperState()
     @State private var current: ExamQuestion?
     /// 6.0.7：这一道是卷尾再考
@@ -35,8 +35,10 @@ struct ExamView: View {
     @FocusState private var typing: Bool
 
     var body: some View {
-        ScrollViewReader { proxy in
-            examScrollView(proxy)
+        MakeupHost(navigation: $makeup, backTitle: "返回今日日课") {
+            ScrollViewReader { proxy in
+                examScrollView(proxy)
+            }
         }
     }
 
@@ -46,7 +48,7 @@ struct ExamView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header(state)
-                MakeupCard(lesson: $makeupLesson)   // 6.3.5
+                MakeupCard(navigation: $makeup)
                 CheckinStatusStrip()
                 StreakBreakPrompt()
                 Group {
@@ -306,9 +308,7 @@ struct ExamView: View {
     }
 
     private func revealButton(_ title: String = "想好了，展开对照") -> some View {
-        PillButton(icon: "chevron.down", title: title, key: "空格", style: .primary) { revealed = true; typing = false }
-            .keyboardShortcut(key(.space))
-            .padding(.top, 14)
+        LessonRevealButton(title: title, typing: typing) { revealed = true; typing = false }
     }
 
     private func think(_ text: String) -> some View {
@@ -583,13 +583,7 @@ struct ExamView: View {
     }
 
     private func gradeButtons(_ grade: @escaping (SelfTestResult) -> Void) -> some View {
-        HStack(spacing: 10) {
-            ForEach([SelfTestResult.remembered, .partly, .forgot], id: \.rawValue) { r in
-                PillButton(title: r.title, key: "\(r.rawValue)", style: r == .remembered ? .primary : .normal) { grade(r) }
-                    .keyboardShortcut(key(KeyEquivalent(Character("\(r.rawValue)"))))
-            }
-            Spacer()
-        }
+        LessonGradeButtons(typing: typing, grade: grade)
     }
 
     // 札记：论证题
