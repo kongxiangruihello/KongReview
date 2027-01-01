@@ -97,6 +97,40 @@ extension AppDatabase {
         }
     }
 
+    /// 使用原题 ID 读取完整题面，不从今日队列重新抽题。
+    func makeupExamQuestion(_ question: MakeupLessonQuestion, day: String) throws -> ExamQuestion? {
+        let id = question.id
+        switch question.kind {
+        case .card, .highlight:
+            switch try makeupContent(question: question) {
+            case .card(let card): return .card(card)
+            case .highlight(let h):
+                return .highlight(h, ExamHighlightMode.pick(for: h, day: Self.bounds(day: day).0))
+            default: return nil
+            }
+        case .note:
+            return try revisitNoteItem(id: id).map { .note($0) }
+        case .block:
+            return try revisitBlockItem(id: id).map { .block($0) }
+        case .answer:
+            return try answerItem(id: id).map { .answer($0) }
+        case .question:
+            return try writer.read { db -> ExamQuestion? in
+                guard let row = try Row.fetchOne(db, sql: """
+                    SELECT q.title, q.detail, q.status, q.pinned, q.createdAt, r.lastReviewedAt
+                    FROM question q LEFT JOIN question_review r ON r.questionId = q.id
+                    WHERE q.id = ?
+                    """, arguments: [id]) else { return nil }
+                let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM question_material WHERE questionId = ?", arguments: [id]) ?? 0
+                let ids = try Int64.fetchAll(db, sql: "SELECT recordId FROM question_material WHERE questionId = ? AND kind = 'highlight'", arguments: [id])
+                return .question(RevisitQuestionItem(id: id, title: row["title"], detail: row["detail"] ?? "",
+                    status: Question.Status(rawValue: row["status"]) ?? .open, materialCount: count,
+                    highlightIDs: Set(ids), lastReviewedAt: row["lastReviewedAt"], createdAt: row["createdAt"],
+                    pinned: row["pinned"]))
+            }
+        }
+    }
+
     func makeupContent(question: MakeupLessonQuestion) throws -> MakeupLessonContent? {
         try writer.read { try Self.makeupContent($0, question: question) }
     }

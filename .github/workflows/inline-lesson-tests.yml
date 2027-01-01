@@ -1,0 +1,22 @@
+name: Inline lesson tests
+on:
+  workflow_dispatch:
+  push:
+    branches: ['fix/shared-lesson-question']
+permissions:
+  contents: read
+concurrency:
+  group: kr-scale-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: swift test
+      - run: swift test --package-path Packages/KongReviewCore

@@ -69,13 +69,11 @@ struct MakeupLessonView: View {
     let day: String
     let backTitle: String
     let onBack: () -> Void
-    @FocusState private var typing: Bool
     let onDone: () -> Void
 
     @State private var lesson: MakeupLessonProgress?
-    @State private var content: MakeupLessonContent?
-    @State private var revealed = false
-    @State private var answer = ""
+    @State private var content: ExamQuestion?
+    @State private var draft = LessonDraft()
     @State private var score: SelfScore?
     @State private var note = ""
     @State private var retry = 0
@@ -111,26 +109,10 @@ struct MakeupLessonView: View {
                                 }
                             }
                         }
-                        if let question = lesson.next, let content {
-                            ReviewCardContainer(padding: 24) {
-                                questionBody(content)
-                                if !revealed {
-                                    TextField("我的回答（可不写）", text: $answer, axis: .vertical)
-                                        .lineLimit(1...4).textFieldStyle(.roundedBorder).focused($typing)
-                                        .padding(.top, 10)
-                                    LessonRevealButton(title: "想好了，展开对照", typing: typing) {
-                                        typing = false
-                                        revealed = true
-                                    }
-                                } else if !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    Text("我的回答：" + answer).font(.system(size: 13)).foregroundStyle(ReviewPalette.sub)
-                                        .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
-                                }
-                            }
-                            .id(lesson.answers.count)
-                            if revealed {
-                                LessonGradeButtons(typing: typing) { grade($0, question: question) }
-                            }
+                        if let question = lesson.next, content != nil {
+                            LessonQuestionView(current: $content, draft: $draft, relearnItem: nil,
+                                               makeupGrade: { grade($0, question: question) }, next: {})
+                                .id(lesson.answers.count)
                         } else if lesson.next == nil {
                             ReviewCardContainer(padding: 24) { finishForm(lesson) }
                         }
@@ -152,47 +134,6 @@ struct MakeupLessonView: View {
         .background(ReviewPalette.page)
         .navigationTitle("补做日课 · \(MakeupCard.dateLabel(day))")
         .task(id: retry) { await load() }
-    }
-
-    @ViewBuilder private func questionBody(_ content: MakeupLessonContent) -> some View {
-        switch content {
-        case .highlight(let highlight):
-            let cite = [
-                store.source(for: highlight).map { "\($0.author)《\($0.title)》" },
-                highlight.location,
-            ].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
-            let sourceTest = !cite.isEmpty && ExamHighlightMode.pick(for:highlight,day:AppDatabase.bounds(day:day).0) == .source
-            Text(sourceTest ? "摘录 · 回想出处与位置" : (cite.isEmpty ? "摘录 · 回忆原文" : "摘录 · " + cite)).font(.headline)
-            if sourceTest {
-                RichWebText(text:highlight.text,style:.highlight,slot:"makeup-source")
-            } else if cite.isEmpty {
-                let plain = Markdown.plainText(fromHTML: Markdown.richHTML(highlight.text))
-                Text(plain.isEmpty ? "回想这条图片摘录的内容。" : "开头：" + String(plain.prefix(10)))
-            }
-            if revealed {
-                if sourceTest { Text(cite).font(.headline) }
-                else { RichWebText(text: highlight.text, style: .highlight, slot: "makeup-highlight") }
-                if let translation = highlight.translation, !translation.isEmpty {
-                    RichWebText(text: translation, style: .translation, slot: "makeup-translation")
-                }
-                if let note = highlight.note, !note.isEmpty {
-                    RichWebText(text: note, style: .note, slot: "makeup-highlight-note")
-                }
-            }
-        case .card(let card):
-            let faces = store.faces(of: card)
-            Text("记忆卡 · " + card.deck).font(.headline)
-            CardWebView(front: faces.front, back: revealed ? faces.back : nil, store: store, css: store.cardCSS(for: card))
-                .frame(height: revealed ? 260 : 190)
-        case .reading(let title,let body):
-            Text(title).font(.headline)
-            Text("先回想内容、进展或解答，再展开核对。")
-            if revealed { RichWebText(text:body,style:.note,slot:"makeup-reading") }
-        case .note(let note):
-            Text("札记 · " + note.title).font(.headline)
-            Text("回想这条札记的论证与依据。")
-            if revealed { RichWebText(text: note.body, style: .note, slot: "makeup-note") }
-        }
     }
 
     private func grade(_ result: SelfTestResult, question: MakeupLessonQuestion) {
@@ -249,10 +190,9 @@ struct MakeupLessonView: View {
 
     private func loadQuestion() throws {
         content = nil
-        revealed = false
-        answer = ""
+        draft = LessonDraft()
         if let question = lesson?.next {
-            guard let next = try store.db.makeupContent(question: question) else {
+            guard let next = try store.db.makeupExamQuestion(question, day: day) else {
                 throw CheckinMakeupError(message: "这道题的资料已变化，请重新载入。")
             }
             content = next

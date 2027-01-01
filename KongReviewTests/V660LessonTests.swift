@@ -41,6 +41,10 @@ final class V660LessonTests: XCTestCase {
         let lesson = try db.prepareMakeupLesson(day:day,now:today)
         let q = try XCTUnwrap(lesson.next)
         XCTAssertEqual(q.id,id)
+        let viewQuestion = try XCTUnwrap(db.makeupExamQuestion(q, day: day))
+        let savedCard = try XCTUnwrap(db.card(id: id))
+        XCTAssertEqual(viewQuestion, ExamPaperState(nextCard: savedCard).question(.card, day: yesterday))
+        XCTAssertEqual(CardAnswer.allCases.count, 4)
         let finished = try db.answerMakeupLesson(day:day,question:q,result:.forgot,now:today)
         XCTAssertEqual(finished.answeredAt?.first ?? nil,today)
         XCTAssertThrowsError(try db.answerMakeupLesson(day:day,question:q,result:.remembered,now:today))
@@ -94,6 +98,13 @@ final class V660LessonTests: XCTestCase {
         let id = try XCTUnwrap(nb.id)
         let b = try db.insertBlocks([NotebookBlock(notebookId:id,position:1,kind:.text,text:"何谓仁？")],into:id,after:nil,now:yesterday)
         let q = try db.createQuestion(title:"学与习有何不同？",scopes:[(.notebook,id)],now:yesterday)
+        let block = try db.makeupExamQuestion(.init(kind: .block, id: XCTUnwrap(b.first?.id)), day: day)
+        let prompt = try db.makeupExamQuestion(.init(kind: .question, id: XCTUnwrap(q.id)), day: day)
+        guard case .block(let item)? = block, case .question(let question)? = prompt else {
+            return XCTFail("补做题面缺少原题类型")
+        }
+        XCTAssertEqual(item.notebookTitle, "经学")
+        XCTAssertEqual(question.title, "学与习有何不同？")
         XCTAssertNotNil(try db.makeupContent(question:.init(kind:.block,id:try XCTUnwrap(b.first?.id))))
         XCTAssertNotNil(try db.makeupContent(question:.init(kind:.question,id:try XCTUnwrap(q.id))))
     }
