@@ -7,7 +7,7 @@ import GRDB
 struct FlashcardCSV: Identifiable {
     let id: UUID
     struct Entry {
-        let front, back, deck: String
+        let front, back, deck, joined: String
         let tags: [String]
     }
     let entries: [Entry]
@@ -103,7 +103,7 @@ struct FlashcardCSV: Identifiable {
             let tags = value(tagIndex).split { $0.isWhitespace || ",，;；、".contains($0) }
                 .map { String($0.drop(while: { $0 == "#" })) }
                 .filter { !$0.isEmpty && seen.insert($0).inserted }
-            result.append(Entry(front: front, back: back, deck: value(deckIndex), tags: tags))
+            result.append(Entry(front: front, back: back, deck: value(deckIndex), joined: row.joined(separator: ","), tags: tags))
         }
         entries = result
         invalid = skipped
@@ -113,27 +113,37 @@ struct FlashcardCSV: Identifiable {
 
 extension AppDatabase {
     // Repair only unambiguous ordinary cards. Never insert, reset scheduling or overwrite an answer.
-    func fillMissingCSVAnswers(_ file: FlashcardCSV, defaultDeck: String) throws -> Int {
+    func fillMissingCSVAnswers(_ file: FlashcardCSV, defaultDeck: String, splitJoined: Bool = false) throws -> Int {
         try writer.write { db in
             var answers = [[String]: Set<String>]()
+            var targets = [[String]: Set<String>]()
+            var aliases = [[String]: Set<[String]>]()
             for entry in file.entries {
-                let key = [entry.deck.isEmpty ? defaultDeck : entry.deck, entry.front]
+                let key = [splitJoined || entry.deck.isEmpty ? defaultDeck : entry.deck, entry.front]
                 answers[key, default: []].insert(entry.back)
+                let oldKey = [key[0], splitJoined ? entry.joined : entry.front]
+                aliases[oldKey, default: []].insert(key)
+                targets[key, default: []].insert(oldKey[1])
             }
             var matches = [[String]: [Int64]]()
             let rows = try Row.fetchCursor(db, sql: "SELECT id, deck, front FROM card WHERE deletedAt IS NULL")
             while let row = try rows.next() {
                 let key: [String] = [row["deck"], row["front"]]
-                if answers[key]?.count == 1 { matches[key, default: []].append(row["id"]) }
+                if let candidates = aliases[key], candidates.count == 1, let target = candidates.first {
+                    matches[target, default: []].append(row["id"])
+                } else if splitJoined && answers[key] != nil {
+                    matches[key, default: []].append(row["id"])
+                }
             }
             var count = 0
             for (key, ids) in matches where ids.count == 1 {
-                guard let answer = answers[key]?.first, let card = try Card.fetchOne(db, key: ids[0]),
+                guard answers[key]?.count == 1, let answer = answers[key]?.first, let card = try Card.fetchOne(db, key: ids[0]),
+                      targets[key]?.contains(card.front) == true, aliases[[key[0], card.front]]?.count == 1,
                       card.noteType == nil, card.fields.isEmpty, card.ankiGuid == nil,
                       card.highlightId == nil, (card.sections ?? []).isEmpty,
                       card.back.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-                try db.execute(sql: "UPDATE card SET back = ?, updatedAt = ? WHERE id = ?",
-                               arguments: [answer, Date(), ids[0]])
+                try db.execute(sql: "UPDATE card SET front = ?, back = ?, updatedAt = ? WHERE id = ?",
+                               arguments: [key[1], answer, Date(), ids[0]])
                 count += 1
             }
             return count
@@ -185,14 +195,14 @@ extension LibraryStore {
         }
     }
 
-    func confirmFlashcards(_ file: FlashcardCSV, deck: String, repair: Bool) {
+    func confirmFlashcards(_ file: FlashcardCSV, deck: String, repair: Bool, splitJoined: Bool) {
         guard flashcardCSV?.id == file.id, importProgress == nil, !fullBackupBusy else { return }
         let database = db
         importProgress = "正在备份学习库并导入闪卡…"
         Task.detached(priority: .userInitiated) {
             do {
                 try BackupService.backupNow(db: database)
-                let count = repair ? try database.fillMissingCSVAnswers(file, defaultDeck: deck) : try database.importFlashcards(file, defaultDeck: deck)
+                let count = repair ? try database.fillMissingCSVAnswers(file, defaultDeck: deck, splitJoined: splitJoined) : try database.importFlashcards(file, defaultDeck: deck)
                 await MainActor.run {
                     self.flashcardCSV = nil
                     self.importProgress = nil
@@ -215,6 +225,7 @@ struct FlashcardCSVPreview: View {
     @Environment(LibraryStore.self) private var store
     @State private var file: FlashcardCSV
     @State private var repair = false
+    @State private var splitJoined = false
     @State private var updating = false
     @State private var mapping: FlashcardCSV.Mapping
     init(file: FlashcardCSV) {
@@ -254,9 +265,9 @@ struct FlashcardCSVPreview: View {
             } else if file.entries.isEmpty {
                 Text("未找到完整问答，请检查列选择和文件内容。").foregroundStyle(.orange)
             }
-            if mapping.deck < 0 || file.entries.contains(where: { $0.deck.isEmpty }) {
+            if (repair && splitJoined) || mapping.deck < 0 || file.entries.contains(where: { $0.deck.isEmpty }) {
                 HStack {
-                    Text("空白牌组归入")
+                    Text(repair && splitJoined ? "原牌组" : "空白牌组归入")
                     TextField("输入牌组名称", text: $deck)
                     Menu("已有牌组") {
                         ForEach(store.deckSummaryCache.map(\.name), id: \.self) { name in
@@ -272,7 +283,7 @@ struct FlashcardCSVPreview: View {
                         let entry = file.entries[i]
                         Text("正面　" + entry.front).fontWeight(.medium)
                         Text("答案　" + entry.back).foregroundStyle(.secondary)
-                        Text(([entry.deck.isEmpty ? trimmed : entry.deck] + entry.tags.map { "#" + $0 }).joined(separator: "   "))
+                        Text(([(repair && splitJoined) || entry.deck.isEmpty ? trimmed : entry.deck] + entry.tags.map { "#" + $0 }).joined(separator: "   "))
                             .font(.caption).foregroundStyle(.tint)
                         Divider()
                     }
@@ -283,6 +294,9 @@ struct FlashcardCSVPreview: View {
                     .foregroundStyle(.orange)
             }
             Toggle("只补空白答案，不新增卡片", isOn: $repair)
+            if repair {
+                Toggle("正面混入了整行 CSV，按原牌组和完整行匹配并拆分", isOn: $splitJoined)
+            }
             Text(repair ? "请选原牌组。仅补回同牌组、同正面且唯一匹配的普通卡片，跳过多解、已有答案和特殊卡片。操作前自动备份。" : "导入前自动备份。同一牌组内正面、背面均相同的卡只保留首张，已有卡片及学习进度保持不变。")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
@@ -292,8 +306,8 @@ struct FlashcardCSVPreview: View {
                 }
                 Spacer()
                 Button("取消") { store.flashcardCSV = nil }.keyboardShortcut(.cancelAction)
-                Button(repair ? "确认补回" : "确认导入") { store.confirmFlashcards(file, deck: trimmed, repair: repair) }
-                    .keyboardShortcut(.defaultAction).disabled(!mapping.valid || mapping != file.mapping || updating || file.entries.isEmpty || (trimmed.isEmpty && file.entries.contains { $0.deck.isEmpty }) || store.fullBackupBusy)
+                Button(repair ? "确认补回" : "确认导入") { store.confirmFlashcards(file, deck: trimmed, repair: repair, splitJoined: splitJoined) }
+                    .keyboardShortcut(.defaultAction).disabled(!mapping.valid || mapping != file.mapping || updating || file.entries.isEmpty || (trimmed.isEmpty && ((repair && splitJoined) || file.entries.contains { $0.deck.isEmpty })) || store.fullBackupBusy)
             }
         }
         .padding(20).frame(width: 600)

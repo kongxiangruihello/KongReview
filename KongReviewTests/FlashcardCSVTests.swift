@@ -69,4 +69,22 @@ final class FlashcardCSVTests: XCTestCase {
         XCTAssertEqual(cards.first { $0.front == "礼" }?.back,"")
         XCTAssertEqual(cards.first { $0.deck == "乙" }?.back,"")
     }
+
+    func testCSVOpenedViaAnkiAndRepairJoinedFront() throws {
+        let text = "问题,答案\n仁者如何？,\"爱人,知人\""
+        XCTAssertTrue(ExportService.isPlainFlashcardCSV(text))
+        XCTAssertFalse(ExportService.isPlainFlashcardCSV("#separator:comma\nA,B"))
+        XCTAssertFalse(ExportService.isPlainFlashcardCSV("A\tB"))
+        let legacy = AnkiNote.from(try AnkiTextImporter.parse(text), defaultDeck: "旧牌组")
+        let old = try XCTUnwrap(legacy.last)
+        XCTAssertEqual(old.back, "")
+        let db = try AppDatabase(DatabaseQueue())
+        _ = try db.importAnki([old])
+        let file = try FlashcardCSV(text)
+        XCTAssertEqual(try db.fillMissingCSVAnswers(file, defaultDeck:"旧牌组", splitJoined:true), 1)
+        let cards = try db.cards()
+        XCTAssertEqual(cards.count,1)
+        XCTAssertEqual(cards.first?.front,"仁者如何？")
+        XCTAssertEqual(cards.first?.back,"爱人,知人")
+    }
 }
