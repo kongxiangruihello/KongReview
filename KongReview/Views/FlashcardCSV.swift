@@ -116,6 +116,7 @@ extension AppDatabase {
     func fillMissingCSVAnswers(_ file: FlashcardCSV, defaultDeck: String, splitJoined: Bool = false) throws -> Int {
         try writer.write { db in
             var answers = [[String]: Set<String>]()
+            var importedTags = [[String]: [String]]()
             var targets = [[String]: Set<String>]()
             var aliases = [[String]: Set<[String]>]()
             for entry in file.entries {
@@ -123,6 +124,7 @@ extension AppDatabase {
                 answers[key, default: []].insert(entry.back)
                 let oldKey = [key[0], splitJoined ? entry.joined : entry.front]
                 aliases[oldKey, default: []].insert(key)
+                if splitJoined { importedTags[oldKey] = entry.tags }
                 targets[key, default: []].insert(oldKey[1])
             }
             var matches = [[String]: [Int64]]()
@@ -137,13 +139,18 @@ extension AppDatabase {
             }
             var count = 0
             for (key, ids) in matches where ids.count == 1 {
-                guard answers[key]?.count == 1, let answer = answers[key]?.first, let card = try Card.fetchOne(db, key: ids[0]),
+                guard answers[key]?.count == 1, let answer = answers[key]?.first, var card = try Card.fetchOne(db, key: ids[0]),
                       targets[key]?.contains(card.front) == true, aliases[[key[0], card.front]]?.count == 1,
                       card.noteType == nil, card.fields.isEmpty, card.ankiGuid == nil,
                       card.highlightId == nil, (card.sections ?? []).isEmpty,
                       card.back.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-                try db.execute(sql: "UPDATE card SET front = ?, back = ?, updatedAt = ? WHERE id = ?",
-                               arguments: [key[1], answer, Date(), ids[0]])
+                for tag in importedTags[[key[0], card.front]] ?? [] where !card.tags.contains(tag) {
+                    card.tags.append(tag)
+                }
+                card.front = key[1]
+                card.back = answer
+                card.updatedAt = Date()
+                try card.update(db)
                 count += 1
             }
             return count
@@ -288,14 +295,14 @@ struct FlashcardCSVPreview: View {
                         Divider()
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-            }.frame(height: 180)
+            }.frame(height: 150)
             if !file.invalid.isEmpty {
                 Text("将跳过 \(file.invalid.count) 条正背面缺失或列数异常的记录。记录序号（最多列出 8 条，含表头，不计空行）\(file.invalid.prefix(8).map { String($0) }.joined(separator: "、"))")
                     .foregroundStyle(.orange)
             }
             Toggle("只补空白答案，不新增卡片", isOn: $repair)
             if repair {
-                Toggle("正面混入了整行 CSV，按原牌组和完整行匹配并拆分", isOn: $splitJoined)
+                Toggle("正面混入了整行 CSV，按原牌组拆回问答并合并标签", isOn: $splitJoined)
             }
             Text(repair ? "请选原牌组。仅补回同牌组、同正面且唯一匹配的普通卡片，跳过多解、已有答案和特殊卡片。操作前自动备份。" : "导入前自动备份。同一牌组内正面、背面均相同的卡只保留首张，已有卡片及学习进度保持不变。")
                 .font(.callout).foregroundStyle(.secondary)
