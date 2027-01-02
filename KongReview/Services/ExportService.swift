@@ -135,6 +135,20 @@ enum ExportService {
         Task.detached(priority: .userInitiated) {
             let outcome: Swift.Result<CardImportPreview, Error>
             do {
+                if url.pathExtension.lowercased() == "csv" {
+                    let data = try Data(contentsOf: url)
+                    guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else {
+                        throw FlashcardCSV.Problem(message: "请将文件另存为 UTF-8 CSV 后重试。")
+                    }
+                    if ExportService.isPlainFlashcardCSV(text) {
+                        let file = try FlashcardCSV(text, allowMapping: true)
+                        await MainActor.run {
+                            store.importProgress = nil
+                            store.flashcardCSV = file
+                        }
+                        return
+                    }
+                }
                 outcome = .success(try ExportService.readAnki(url))
             } catch {
                 outcome = .failure(error)
@@ -147,6 +161,13 @@ enum ExportService {
                 }
             }
         }
+    }
+
+    // Preserve Anki's explicit metadata and tab-separated exports, even with a .csv extension.
+    nonisolated static func isPlainFlashcardCSV(_ text: String) -> Bool {
+        let first = text.drop(while: { $0 == "\u{feff}" || $0.isNewline }).prefix(while: { !$0.isNewline })
+        if first.hasPrefix("#") && first.contains(":") { return false }
+        return !first.contains("\t") || first.contains(",") && first.hasPrefix("\"")
     }
 
     nonisolated static func readAnki(_ url: URL) throws -> CardImportPreview {
