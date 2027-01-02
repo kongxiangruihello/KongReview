@@ -1089,7 +1089,6 @@ struct CardEditorView: View {
                 Button(preset.name) { afterFlushing { store.applyCardEntryPreset(preset) } }
             }
             Divider()
-            Button("导入 CSV 闪卡…") { store.chooseFlashcardCSV() }
             Button("批量粘贴问答…") { afterFlushing { store.showsCardBulkEntry = true } }
             Button("今日录入与录入历史…") { afterFlushing { store.cardEntryHistory.isPresented = true } }
             Button("设置当前牌组的录入模板…") { afterFlushing {
