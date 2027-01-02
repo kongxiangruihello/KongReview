@@ -1,0 +1,15 @@
+name: Check CSV flashcards
+on:
+  push:
+    branches: [check/flashcard-csv]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: swift test --filter FlashcardCSVTests

@@ -277,6 +277,7 @@ final class LibraryStore {
     var focusHighlightIDs: Set<Int64> = []
     var focusDeckCounts: [String: Int] = [:]
     var cardCount = 0
+    var flashcardCSV: FlashcardCSV?
     var cardImport: CardImportPreview?
     var cardEditor: CardDraft? { didSet {
         if oldValue?.id != cardEditor?.id {
@@ -1283,7 +1284,7 @@ final class LibraryStore {
             && cardEditor == nil && editorDraft == nil && clozeDraft == nil
             && editingSource == nil && newNotebookRequest == nil && tagEditor == nil
             && addArticleDraft == nil && articleSourceDraft == nil && batchPrompt == nil
-            && exportRequest == nil && mergeRequest == nil && pendingImport == nil && cardImport == nil
+            && exportRequest == nil && mergeRequest == nil && pendingImport == nil && cardImport == nil && flashcardCSV == nil
             && deckOptionsEditor == nil && dailyLimitsEditor == nil && templateEditor == nil && apkgExport == nil
             && shareImageHighlight == nil && bibliographyRequest == nil && pageRange == nil
             && citationCheck == nil && editionImport == nil && chapterProgressRequest == nil

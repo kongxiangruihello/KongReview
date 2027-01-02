@@ -159,10 +159,11 @@ struct CardsHomeView: View {
                 ContentUnavailableView {
                     Label("还没有记忆卡", systemImage: "brain")
                 } description: {
-                    Text("在摘录上右键选“做成记忆卡”，或在回顾时按 M；也可以导入 Anki 牌组（.apkg 或纯文本）。")
+                    Text("在摘录上右键选“做成记忆卡”，或在回顾时按 M；也可以导入 CSV 闪卡或 Anki 牌组（.apkg 或纯文本）。")
                 } actions: {
                     HStack {
                         Button("新建卡片") { store.newCard(deck: nil) }
+                        Button("导入 CSV 闪卡…") { store.chooseFlashcardCSV() }
                         Button("导入 Anki…") { ExportService.importAnki(store: store) }
                     }
                 }
@@ -177,6 +178,7 @@ struct CardsHomeView: View {
                 Button { store.newCard(deck: nil) } label: { Label("新建卡片", systemImage: "plus.rectangle.on.rectangle") }
                     .help("新建记忆卡")
                 Menu {
+                    Button("导入 CSV 闪卡…") { store.chooseFlashcardCSV() }
                     Button("批量粘贴问答…") { store.showsCardBulkEntry = true }
                     Button("今日录入与录入历史…") { store.cardEntryHistory.isPresented = true }
                 } label: { Label("录入工具",systemImage:"tray.and.arrow.down") }.handCursor()
@@ -1087,6 +1089,7 @@ struct CardEditorView: View {
                 Button(preset.name) { afterFlushing { store.applyCardEntryPreset(preset) } }
             }
             Divider()
+            Button("导入 CSV 闪卡…") { store.chooseFlashcardCSV() }
             Button("批量粘贴问答…") { afterFlushing { store.showsCardBulkEntry = true } }
             Button("今日录入与录入历史…") { afterFlushing { store.cardEntryHistory.isPresented = true } }
             Button("设置当前牌组的录入模板…") { afterFlushing {
