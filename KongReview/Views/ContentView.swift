@@ -119,6 +119,9 @@ struct ContentView: View {
         .sheet(item: $store.pendingImport) { _ in
             ImportPreviewView()
         }
+        .sheet(item: $store.flashcardCSV) { file in
+            FlashcardCSVPreview(file: file)
+        }
         .sheet(item: $store.cardImport) { _ in
             CardImportPreviewView()
         }
@@ -525,6 +528,7 @@ struct AddEverythingMenu: View {
                 Button("从 KongFolio 文件导入…") { store.chooseKongFolioFile() }
                 Button("从 LiquidText 导入笔记…") { ExportService.importLiquidText(store: store) }
                 Button("从剪贴板导入 LiquidText 笔记") { ExportService.importLiquidTextFromClipboard(store: store) }
+                Button("导入 CSV 闪卡…") { store.chooseFlashcardCSV() }
                 Button("导入 Anki 牌组…") { ExportService.importAnki(store: store) }
             }
         }
